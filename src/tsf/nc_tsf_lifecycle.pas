@@ -28,6 +28,13 @@ type
         tcsd_pass_through,
         tcsd_consume
     );
+    // What a composition that left its document for a focus change does next
+    // (nc_tsf_composition_follow_step).
+    TncTsfCompositionFollowStep = (
+        tcfs_wait,
+        tcfs_follow,
+        tcfs_give_up
+    );
 
 const
     c_nc_tsf_invalid_sink_cookie = DWORD($FFFFFFFF);
@@ -36,6 +43,14 @@ const
     c_nc_tsf_external_transition_timeout_ms = UInt64(1500);
     c_nc_tsf_system_shortcut_prefix_timeout_ms = UInt64(1000);
     c_nc_tsf_rejected_modifier_transition_timeout_ms = UInt64(750);
+    // A composition the keys started this recently goes along when the focus
+    // moves to another document of its window, or its document to another
+    // window of the same one, and the focus has this long to settle there.
+    // Excel's grid takes the first key of a selected cell and, once the
+    // composition starts (0 to 230 ms after the key in the user's tests), gives
+    // its document to the cell's editor: the focus goes to no document and back.
+    c_nc_tsf_composition_follow_window_ms = UInt64(1500);
+    c_nc_tsf_composition_follow_wait_ms = UInt64(600);
 
 function nc_tsf_sink_cookie_is_valid(const cookie: DWORD): Boolean;
 function nc_tsf_is_shell_key(const key_code: Word): Boolean;
@@ -136,6 +151,11 @@ function nc_tsf_resolve_input_mode(
     const openclose_value: DWORD;
     const has_conversion: Boolean;
     const conversion_value: DWORD): TncInputMode;
+function nc_tsf_composition_may_follow_focus(const started_tick, now_tick: UInt64): Boolean;
+function nc_tsf_composition_follow_step(const composition_window, focus_window: HWND;
+    const follow_tick, now_tick: UInt64): TncTsfCompositionFollowStep;
+function nc_tsf_composition_follow_counts(const from_key, same_context: Boolean;
+    const window, composition_window: HWND): Boolean;
 
 implementation
 
@@ -606,6 +626,41 @@ begin
     Result := (((conversion_value and TF_CONVERSIONMODE_FULLSHAPE) <> 0) = full_width) and
         (((conversion_value and TF_CONVERSIONMODE_SYMBOL) <> 0) =
         ((input_mode = im_chinese) and punctuation_full_width));
+end;
+
+function nc_tsf_composition_may_follow_focus(const started_tick, now_tick: UInt64): Boolean;
+begin
+    Result := (started_tick <> 0) and (now_tick >= started_tick) and
+        (now_tick - started_tick <= c_nc_tsf_composition_follow_window_ms);
+end;
+
+// The window is the root owner of the document's window: the composition's
+// at its start, the focused document's now (0 when no document has the focus).
+// In the same window the composition goes on in the focused document; in
+// another, or when no document takes the focus in time, it ends as a cancel
+// would have ended it.
+function nc_tsf_composition_follow_step(const composition_window, focus_window: HWND;
+    const follow_tick, now_tick: UInt64): TncTsfCompositionFollowStep;
+begin
+    if (composition_window <> 0) and (focus_window = composition_window) then
+        Result := tcfs_follow
+    else if (composition_window = 0) or (focus_window <> 0) or (now_tick < follow_tick) or
+        (now_tick - follow_tick >= c_nc_tsf_composition_follow_wait_ms) then
+        Result := tcfs_give_up
+    else
+        Result := tcfs_wait;
+end;
+
+// Whether the focused context is where a composition on its way goes: the
+// context of a key typed meanwhile, another context, or the one the
+// composition left once its window is another (Excel's cell's editor takes
+// the grid's document). The same context in the same window is the focus
+// coming back, or none that moved: wait. The windows are the contexts'
+// own, not their root owners; 0 is no window.
+function nc_tsf_composition_follow_counts(const from_key, same_context: Boolean;
+    const window, composition_window: HWND): Boolean;
+begin
+    Result := (window <> 0) and (from_key or (not same_context) or (window <> composition_window));
 end;
 
 end.

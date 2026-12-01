@@ -72,6 +72,20 @@ type
         m_context: ITfContext;
         m_composition: ITfComposition;
         m_composition_context: ITfContext;
+        // A composition the keys started goes along when the application
+        // moves the focus to another document of the same window at once, or
+        // the document to another window of it (begin_composition_follow):
+        // Excel's grid gives its document to the cell's editor once the
+        // composition of a selected cell's first key starts.
+        m_composition_start_tick: UInt64;
+        m_composition_window: HWND;
+        m_composition_root_window: HWND;
+        m_composition_display_text: string;
+        m_composition_followed: Boolean;
+        m_composition_follow_pending: Boolean;
+        m_composition_follow_tick: UInt64;
+        m_composition_follow_from: ITfContext;
+        m_composition_follow_window: HWND;
         m_ipc_client: TncIpcClient;
         m_candidate_click_window: HWND;
         m_session_id: string;
@@ -227,6 +241,15 @@ type
         procedure advise_context_sinks(const context: ITfContext);
         procedure ensure_active_context(const context: ITfContext);
         procedure cancel_composition;
+        function context_window(const context: ITfContext): HWND;
+        function context_root_window(const context: ITfContext): HWND;
+        function composition_may_follow_focus: Boolean;
+        function begin_composition_follow(const reason: string;
+            const target: ITfContext): Boolean;
+        procedure settle_composition_follow(const key_context: ITfContext;
+            const reason: string);
+        procedure end_composition_follow;
+        procedure composition_follow_message(var message: TMessage);
         procedure init_display_attribute_atom;
         procedure free_logger;
         function build_key_state: TncKeyState;
@@ -370,6 +393,9 @@ const
     c_mode_hint_toggle_delay_ms = 30;
     c_mode_hint_retry_ms = 70;
     c_mode_hint_max_attempts = 6;
+    // The composition that follows the focus (begin_composition_follow).
+    c_composition_follow_timer_id = 1;
+    c_composition_follow_poll_ms = 15;
     // A focus this soon after the activation still answers the switch.
     c_mode_hint_activation_ms = 1500;
     GUID_NC_COMPARTMENT_KEYBOARD_DISABLED: TGUID = '{71A5B253-1951-466B-9FBC-9C8808FA84F2}';
@@ -931,6 +957,12 @@ begin
         DeallocateHWnd(m_mode_hint_window);
         m_mode_hint_window := 0;
     end;
+    if m_composition_follow_window <> 0 then
+    begin
+        KillTimer(m_composition_follow_window, c_composition_follow_timer_id);
+        DeallocateHWnd(m_composition_follow_window);
+        m_composition_follow_window := 0;
+    end;
     if m_compartment_deferred <> nil then
         m_compartment_deferred.Close;
     try
@@ -1010,6 +1042,16 @@ begin
     m_context := nil;
     m_composition := nil;
     m_composition_context := nil;
+    m_composition_start_tick := 0;
+    m_composition_window := 0;
+    m_composition_root_window := 0;
+    m_composition_display_text := '';
+    m_composition_followed := False;
+    m_composition_follow_pending := False;
+    m_composition_follow_tick := 0;
+    m_composition_follow_from := nil;
+    if m_composition_follow_window <> 0 then
+        KillTimer(m_composition_follow_window, c_composition_follow_timer_id);
     m_attr_input_atom := TF_INVALID_GUIDATOM;
     m_display_attribute_provider := nil;
     m_config_path := '';
@@ -1457,11 +1499,13 @@ begin
     caret_push_ms := 0;
     if commit_text <> '' then
     begin
+        m_composition_display_text := '';
         request_commit(context, commit_text);
         Exit;
     end;
     if display_text = '' then
     begin
+        m_composition_display_text := '';
         end_composition(context);
         Exit;
     end;
@@ -1470,10 +1514,19 @@ begin
     if not update_composition(context, display_text) then
     begin
         composition_ms := Int64(GetTickCount64 - started);
+        m_composition_display_text := '';
         end_composition(context);
         Exit;
     end;
     composition_ms := Int64(GetTickCount64 - started);
+    m_composition_display_text := display_text;
+    if not had_existing_composition then
+    begin
+        m_composition_start_tick := GetTickCount64;
+        m_composition_window := context_window(context);
+        m_composition_root_window := context_root_window(context);
+        m_composition_followed := False;
+    end;
     started := GetTickCount64;
     if get_candidate_point(point, line_height, terminal_like, source, score) then
     begin
@@ -2465,7 +2518,12 @@ var
     context: ITfContext;
     had_runtime_state: Boolean;
 begin
-    had_runtime_state := (m_composition <> nil) or m_pending_caret_update or m_has_caret_point;
+    // A composition on its way to another document (begin_composition_follow)
+    // is still in the host session.
+    had_runtime_state := (m_composition <> nil) or m_pending_caret_update or m_has_caret_point or
+        m_composition_follow_pending;
+    end_composition_follow;
+    m_composition_display_text := '';
     context := nil;
     if m_composition_context <> nil then
     begin
@@ -2496,6 +2554,8 @@ begin
 end;
 
 procedure TncTextService.ensure_active_context(const context: ITfContext);
+var
+    following: Boolean;
 begin
     if context = nil then
     begin
@@ -2507,12 +2567,19 @@ begin
         Exit;
     end;
 
+    if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+        m_logger.debug(Format('Active context change context=%p from=%p composition=%d follow=%d',
+            [Pointer(context), Pointer(m_context), Ord(m_composition <> nil),
+            Ord(m_composition_follow_pending)]));
+    following := m_composition_follow_pending;
     if (m_composition <> nil) and (m_composition_context <> nil) and (m_composition_context <> context) then
     begin
-        cancel_composition;
+        following := begin_composition_follow('context', context);
+        if not following then
+            cancel_composition;
     end;
 
-    if (m_ipc_client <> nil) and (m_session_id <> '') then
+    if (not following) and (m_ipc_client <> nil) and (m_session_id <> '') then
     begin
         mark_session_dirty;
         reset_session_if_needed(True);
@@ -2531,6 +2598,202 @@ begin
     m_last_context_activate_tick := GetTickCount64;
     m_surrounding_needs_refresh := True;
     advise_context_sinks(context);
+end;
+
+// The window of a document's view, or the thread's focus window when the
+// view names none.
+function TncTextService.context_window(const context: ITfContext): HWND;
+var
+    view: ITfContextView;
+    window_handle: Winapi.Windows.HWND;
+begin
+    window_handle := 0;
+    if (context <> nil) and (context.GetActiveView(view) = S_OK) and (view <> nil) and
+        (view.GetWnd(window_handle) <> S_OK) then
+        window_handle := 0;
+    if window_handle = 0 then
+        window_handle := Winapi.Windows.GetFocus;
+    Result := window_handle;
+end;
+
+// The window a document belongs to: the root owner of context_window.
+function TncTextService.context_root_window(const context: ITfContext): HWND;
+var
+    window_handle: Winapi.Windows.HWND;
+begin
+    Result := 0;
+    window_handle := context_window(context);
+    if window_handle <> 0 then
+        Result := GetAncestor(window_handle, GA_ROOTOWNER);
+end;
+
+// A composition the keys started a moment ago, which has not followed the
+// focus before, with no mouse button down: a click elsewhere ends it.
+function TncTextService.composition_may_follow_focus: Boolean;
+begin
+    Result := (m_composition <> nil) and (m_composition_context <> nil) and
+        (not m_composition_followed) and (m_composition_display_text <> '') and
+        (m_composition_root_window <> 0) and
+        nc_tsf_composition_may_follow_focus(m_composition_start_tick, GetTickCount64) and
+        (GetKeyState(VK_LBUTTON) >= 0) and (GetKeyState(VK_RBUTTON) >= 0) and
+        (GetKeyState(VK_MBUTTON) >= 0);
+end;
+
+// The focus leaves the composition's document. Excel's grid takes the first
+// key of a selected cell, and once the composition starts it gives its
+// document to the cell's editor, another window of the same XLMAIN: the focus
+// goes to no document and, a few ms later, back to the same one. Ended and
+// reset there, the key was lost. A fresh composition ends in its document and
+// stays in the host session; settle_composition_follow starts it again where
+// the focus goes. False leaves it to the caller to cancel and reset as before.
+function TncTextService.begin_composition_follow(const reason: string;
+    const target: ITfContext): Boolean;
+var
+    target_window: HWND;
+    context: ITfContext;
+begin
+    Result := m_composition_follow_pending;
+    if Result or (not composition_may_follow_focus) then
+        Exit;
+    target_window := 0;
+    if target <> nil then
+        target_window := context_root_window(target);
+    if (target_window <> 0) and (target_window <> m_composition_root_window) then
+        Exit;
+    if m_composition_follow_window = 0 then
+        m_composition_follow_window := AllocateHWnd(composition_follow_message);
+    if (m_composition_follow_window = 0) or (SetTimer(m_composition_follow_window,
+        c_composition_follow_timer_id, c_composition_follow_poll_ms, nil) = 0) then
+        Exit;
+    context := m_composition_context;
+    end_composition(context);
+    if m_composition <> nil then
+    begin
+        // It did not end at once: the caller cancels it as before.
+        KillTimer(m_composition_follow_window, c_composition_follow_timer_id);
+        Exit;
+    end;
+    m_composition_context := nil;
+    m_has_caret_point := False;
+    m_pending_caret_update := False;
+    m_pending_canvas_caret := False;
+    invalidate_sent_caret;
+    m_composition_followed := True;
+    m_composition_follow_pending := True;
+    m_composition_follow_tick := GetTickCount64;
+    m_composition_follow_from := context;
+    if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+        m_logger.debug(Format('Composition follow begin reason=%s window=%d root=%d target=%d age=%d',
+            [reason, NativeUInt(m_composition_window), NativeUInt(m_composition_root_window),
+            NativeUInt(target_window), Int64(m_composition_follow_tick - m_composition_start_tick)]));
+    Result := True;
+end;
+
+procedure TncTextService.end_composition_follow;
+begin
+    if m_composition_follow_window <> 0 then
+        KillTimer(m_composition_follow_window, c_composition_follow_timer_id);
+    m_composition_follow_pending := False;
+    m_composition_follow_tick := 0;
+    m_composition_follow_from := nil;
+end;
+
+// From the timer (key_context nil) the composition goes to the document that
+// has the focus once it is another one of the same window, or the one it left
+// in another window of it (Excel's cell's editor); a key typed meanwhile takes
+// it to the key's document, the one it left included.
+procedure TncTextService.settle_composition_follow(const key_context: ITfContext;
+    const reason: string);
+var
+    doc: ITfDocumentMgr;
+    context: ITfContext;
+    focus_window, window_handle: HWND;
+    step: TncTsfCompositionFollowStep;
+    display_text: string;
+    start_tick, waited: UInt64;
+    started: Boolean;
+    composition_ms, candidate_point_ms, caret_push_ms: Int64;
+begin
+    if not m_composition_follow_pending then
+        Exit;
+    doc := nil;
+    context := key_context;
+    if (context = nil) and (m_thread_mgr <> nil) and (m_thread_mgr.GetFocus(doc) = S_OK) and
+        (doc <> nil) and (doc.GetTop(context) <> S_OK) then
+        context := nil;
+    focus_window := 0;
+    window_handle := 0;
+    if context <> nil then
+        window_handle := context_window(context);
+    if nc_tsf_composition_follow_counts(key_context <> nil, context = m_composition_follow_from,
+        window_handle, m_composition_window) then
+        focus_window := GetAncestor(window_handle, GA_ROOTOWNER);
+    step := nc_tsf_composition_follow_step(m_composition_root_window, focus_window,
+        m_composition_follow_tick, GetTickCount64);
+    if (step = tcfs_wait) and (key_context <> nil) then
+        step := tcfs_give_up;
+    if step = tcfs_wait then
+        Exit;
+    waited := GetTickCount64 - m_composition_follow_tick;
+    display_text := m_composition_display_text;
+    start_tick := m_composition_start_tick;
+    if step = tcfs_give_up then
+    begin
+        end_composition_follow;
+        m_composition_display_text := '';
+        if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+            m_logger.debug(Format('Composition follow given up reason=%s root=%d focus=%d waited=%d',
+                [reason, NativeUInt(m_composition_root_window), NativeUInt(focus_window), Int64(waited)]));
+        if (m_ipc_client <> nil) and (m_session_id <> '') then
+        begin
+            mark_session_dirty;
+            reset_session_if_needed(True);
+        end;
+        Exit;
+    end;
+    // Still pending: the switch makes no reset.
+    if (doc <> nil) and (doc <> m_doc_mgr) then
+        m_doc_mgr := doc;
+    ensure_active_context(context);
+    end_composition_follow;
+    apply_host_text_result(context, '', display_text, False, composition_ms,
+        candidate_point_ms, caret_push_ms);
+    m_composition_followed := True;
+    // apply_host_text_result keeps the text when the composition started or
+    // the document grants the edit session later (TF_S_ASYNC), and clears it
+    // when the start failed: m_composition alone would reset the session of
+    // a composition still on its way.
+    started := m_composition_display_text <> '';
+    if started then
+    begin
+        m_composition_start_tick := start_tick;
+        // The key sink may have reported the focus lost on the way.
+        update_active_state(True);
+    end;
+    if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+        m_logger.debug(Format('Composition follow done reason=%s context=%p waited=%d started=%d sync=%d',
+            [reason, Pointer(context), Int64(waited), Ord(started), Ord(m_composition <> nil)]));
+    if (not started) and (m_ipc_client <> nil) and (m_session_id <> '') then
+    begin
+        mark_session_dirty;
+        reset_session_if_needed(True);
+    end;
+end;
+
+procedure TncTextService.composition_follow_message(var message: TMessage);
+begin
+    if (message.Msg = WM_TIMER) and (message.WParam = c_composition_follow_timer_id) then
+    begin
+        message.Result := 0;
+        try
+            settle_composition_follow(nil, 'timer');
+        except
+            log_tsf_boundary_exception('CompositionFollowTimer');
+        end;
+        Exit;
+    end;
+    message.Result := DefWindowProc(m_composition_follow_window, message.Msg, message.WParam,
+        message.LParam);
 end;
 
 procedure TncTextService.log_activation_identity;
@@ -2735,21 +2998,31 @@ begin
 end;
 
 function TncTextService.OnSetFocus(focus: Integer): HResult;
+var
+    following: Boolean;
 begin
     Result := S_OK;
     try
+        if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+            m_logger.debug(Format('Key focus=%d composition=%d follow=%d',
+                [focus, Ord(m_composition <> nil), Ord(m_composition_follow_pending)]));
         if focus = 0 then
         begin
             cancel_mode_hint(True);
             if m_compartment_deferred <> nil then
                 m_compartment_deferred.Cancel;
-            cancel_composition;
+            following := begin_composition_follow('key focus', nil);
+            if not following then
+                cancel_composition;
             if (m_ipc_client <> nil) and (m_session_id <> '') then
             begin
                 signal_tray_profile_event(False);
                 update_active_state(False);
-                mark_session_dirty;
-                reset_session_if_needed(True);
+                if not following then
+                begin
+                    mark_session_dirty;
+                    reset_session_if_needed(True);
+                end;
             end;
             unadvise_context_sinks;
             m_doc_mgr := nil;
@@ -2966,6 +3239,8 @@ begin
         Result := S_OK;
         Exit;
     end;
+    if m_composition_follow_pending then
+        settle_composition_follow(context, 'key');
     ensure_active_context(context);
     total_start_tick := GetTickCount64;
     process_elapsed_ms := 0;
@@ -4351,6 +4626,11 @@ function TncTextService.OnCompositionTerminated(ecWrite: TfEditCookie; const com
 begin
     Result := S_OK;
     try
+        if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+            m_logger.debug(Format('Composition terminated by the application ours=%d follow=%d',
+                [Ord((composition <> nil) and (composition = m_composition)),
+                Ord(m_composition_follow_pending)]));
+        m_composition_display_text := '';
         m_composition := nil;
         m_composition_context := nil;
         m_has_caret_point := False;
@@ -4409,13 +4689,21 @@ begin
 end;
 
 function TncTextService.OnUninitDocumentMgr(const pdim: ITfDocumentMgr): HResult;
+var
+    following: Boolean;
 begin
     Result := S_OK;
     try
+        if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+            m_logger.debug(Format('Document uninit doc=%p ours=%d composition=%d follow=%d',
+                [Pointer(pdim), Ord((pdim <> nil) and (pdim = m_doc_mgr)), Ord(m_composition <> nil),
+                Ord(m_composition_follow_pending)]));
         if (pdim <> nil) and (m_doc_mgr <> nil) and (pdim = m_doc_mgr) then
         begin
-            cancel_composition;
-            if (m_ipc_client <> nil) and (m_session_id <> '') then
+            following := begin_composition_follow('document gone', nil);
+            if not following then
+                cancel_composition;
+            if (not following) and (m_ipc_client <> nil) and (m_session_id <> '') then
             begin
                 mark_session_dirty;
                 reset_session_if_needed(True);
@@ -4431,18 +4719,32 @@ end;
 
 function TncTextService.thread_mgr_on_set_focus(const pdimFocus: ITfDocumentMgr;
     const pdimPrevFocus: ITfDocumentMgr): HResult;
+var
+    following: Boolean;
+    target: ITfContext;
 begin
     Result := S_OK;
     try
+        if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+            m_logger.debug(Format('Focus document doc=%p prev=%p ours=%p composition=%d follow=%d',
+                [Pointer(pdimFocus), Pointer(pdimPrevFocus), Pointer(m_doc_mgr),
+                Ord(m_composition <> nil), Ord(m_composition_follow_pending)]));
         if pdimFocus <> m_doc_mgr then
         begin
             if m_compartment_deferred <> nil then
                 m_compartment_deferred.Cancel;
-            cancel_composition;
-            if (m_ipc_client <> nil) and (m_session_id <> '') then
+            target := nil;
+            if (pdimFocus <> nil) and (pdimFocus.GetTop(target) <> S_OK) then
+                target := nil;
+            following := begin_composition_follow('focus', target);
+            if not following then
             begin
-                mark_session_dirty;
-                reset_session_if_needed(True);
+                cancel_composition;
+                if (m_ipc_client <> nil) and (m_session_id <> '') then
+                begin
+                    mark_session_dirty;
+                    reset_session_if_needed(True);
+                end;
             end;
             unadvise_context_sinks;
             m_doc_mgr := pdimFocus;
@@ -4475,6 +4777,8 @@ function TncTextService.OnPushContext(const pic: ITfContext): HResult;
 begin
     Result := S_OK;
     try
+        if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+            m_logger.debug(Format('Push context context=%p ours=%p', [Pointer(pic), Pointer(m_context)]));
         ensure_active_context(pic);
     except
         log_tsf_boundary_exception('ThreadMgrEventSink.OnPushContext');
@@ -4488,6 +4792,8 @@ var
 begin
     Result := S_OK;
     try
+        if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+            m_logger.debug(Format('Pop context context=%p ours=%p', [Pointer(pic), Pointer(m_context)]));
         focus_doc := nil;
         next_context := nil;
         if (m_thread_mgr <> nil) and (m_thread_mgr.GetFocus(focus_doc) = S_OK) and (focus_doc <> nil) then
