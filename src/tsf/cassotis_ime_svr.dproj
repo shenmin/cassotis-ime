@@ -64,6 +64,7 @@
         <DCC_ExeOutput>../../out</DCC_ExeOutput>
         <DCC_HppOutput>../../dcu</DCC_HppOutput>
         <DCC_ObjOutput>../../dcu</DCC_ObjOutput>
+        <PreBuildEvent><![CDATA["$(BDS)\bin\brcc32.exe" -fo"$(MSBuildProjectDirectory)\cassotis_ime_mode_icons.res" "$(MSBuildProjectDirectory)\cassotis_ime_mode_icons.rc"]]></PreBuildEvent>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win32)'!=''">
         <DCC_Namespace>Winapi;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;Bde;$(DCC_Namespace)</DCC_Namespace>

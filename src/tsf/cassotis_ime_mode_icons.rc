@@ -1,0 +1,4 @@
+NC_MODE_ZH_LIGHT ICON "mode_icons\\zh_light.ico"
+NC_MODE_ZH_DARK ICON "mode_icons\\zh_dark.ico"
+NC_MODE_EN_LIGHT ICON "mode_icons\\en_light.ico"
+NC_MODE_EN_DARK ICON "mode_icons\\en_dark.ico"

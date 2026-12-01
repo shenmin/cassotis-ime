@@ -24,6 +24,7 @@ uses
     nc_tsf_guids,
     nc_tsf_lifecycle,
     nc_tsf_compartments,
+    nc_tsf_langbar,
     nc_tsf_display_attr,
     nc_tsf_edit_session,
     nc_punctuation_key_context,
@@ -166,6 +167,11 @@ type
         m_terminal_ctrl_space_window: HWND;
         m_terminal_ctrl_space_key_down: Boolean;
         m_langbar_icon: HICON;
+        // The taskbar's input mode button (issue #40, nc_tsf_langbar): zhong
+        // or ying as the marks write them; a left click switches the mode.
+        // m_mode_button_item holds the reference that keeps it alive.
+        m_mode_button: TncInputModeButton;
+        m_mode_button_item: ITfLangBarItem;
         // The label beside the caret (nc_mode_hint_policy): a timer waits
         // until the focused field reports its caret, then the worker thread
         // asks the host, which decides from its mode whether to show it.
@@ -280,12 +286,19 @@ type
         procedure terminal_ctrl_space_window_proc(var message: TMessage);
         procedure handle_external_input_mode_shortcut;
         function external_input_mode_transition_active: Boolean;
+        procedure toggle_input_mode(const source: string; out next_input_mode: TncInputMode;
+            out got_state_from_host: Boolean);
         procedure toggle_input_mode_by_shortcut;
         procedure toggle_full_width_mode_by_shortcut;
         procedure toggle_punctuation_mode_by_shortcut;
         procedure toggle_dictionary_variant_by_shortcut;
         procedure open_settings_by_shortcut;
         procedure configure_system_input_mode_icon;
+        procedure add_mode_button;
+        procedure remove_mode_button;
+        procedure sync_mode_button(const input_mode: TncInputMode);
+        procedure mode_button_clicked;
+        procedure mode_button_log(const debug: Boolean; const text: string);
         procedure mode_hint_message(var message: TMessage);
         procedure schedule_mode_hint(const reason: TncModeHintReason);
         procedure cancel_mode_hint(const hide: Boolean);
@@ -482,59 +495,8 @@ type
         rcCaret: TRect;
     end;
 
-type
-    TF_LANGBARITEMINFO = record
-        clsidService: TGUID;
-        guidItem: TGUID;
-        dwStyle: DWORD;
-        ulSort: ULONG;
-        szDescription: array [0 .. 31] of WideChar;
-    end;
-
-    ITfLangBarItem = interface(IUnknown)
-        ['{73540D69-EDEB-4EE9-96C9-23AA30B25916}']
-        function GetInfo(out pInfo: TF_LANGBARITEMINFO): HResult; stdcall;
-        function GetStatus(out pdwStatus: DWORD): HResult; stdcall;
-        function Show(fShow: BOOL): HResult; stdcall;
-        function GetTooltipString(out pbstrToolTip: WideString): HResult; stdcall;
-    end;
-
-    IEnumTfLangBarItems = interface(IUnknown)
-        ['{583F34D0-DE25-11D2-AFDD-00105A2799B5}']
-        function Clone(out ppEnum: IEnumTfLangBarItems): HResult; stdcall;
-        function Next(ulCount: ULONG; out ppItem: ITfLangBarItem; pcFetched: PULONG): HResult; stdcall;
-        function Reset: HResult; stdcall;
-        function Skip(ulCount: ULONG): HResult; stdcall;
-    end;
-
-    ITfLangBarItemMgr = interface(IUnknown)
-        ['{BA468C55-9956-4FB1-A59D-52A7DD7CC6AA}']
-        function EnumItems(out ppEnum: IEnumTfLangBarItems): HResult; stdcall;
-    end;
-
-    ITfSystemDeviceTypeLangBarItem = interface(IUnknown)
-        ['{45672EB9-9059-46A2-838D-4530355F6A77}']
-        function SetIconMode(dwFlags: DWORD): HResult; stdcall;
-        function GetIconMode(out pdwFlags: DWORD): HResult; stdcall;
-    end;
-
-    ITfSystemLangBarItem = interface(IUnknown)
-        ['{1E13E9EC-6B33-4D4A-B5EB-8A92F029F356}']
-        function SetIcon(hIcon: HICON): HResult; stdcall;
-        function SetTooltipString(pchToolTip: PWideChar; cch: ULONG): HResult; stdcall;
-    end;
-
-    ITfSystemLangBarItemText = interface(IUnknown)
-        ['{5C4CE0E5-BA49-4B52-AC6B-3B397B4F701F}']
-        function SetItemText(pch: PWideChar; cch: ULONG): HResult; stdcall;
-        function GetItemText(out pbstrText: WideString): HResult; stdcall;
-    end;
-
 function nc_get_gui_thread_info(const thread_id: DWORD; var gui_info: TncGuiThreadInfo): BOOL; stdcall;
     external 'user32.dll' name 'GetGUIThreadInfo';
-
-function TF_CreateLangBarItemMgr(out pplbim: ITfLangBarItemMgr): HRESULT; stdcall;
-    external 'msctf.dll' name 'TF_CreateLangBarItemMgr';
 
 type
     TncLogicalToPhysicalPoint = function(hwnd: HWND; var point: TPoint): BOOL; stdcall;
@@ -923,6 +885,7 @@ end;
 
 procedure TncTextService.rollback_activation;
 begin
+    remove_mode_button;
     remove_terminal_ctrl_space_hook;
     unpreserve_input_mode_shortcut;
     try
@@ -2362,6 +2325,8 @@ var
     conversion_written: Boolean;
     open_status, conversion_status: HRESULT;
 begin
+    // Every path below leaves m_last_input_mode at input_mode.
+    sync_mode_button(input_mode);
     if (punctuation_full_width <> m_last_punctuation_full_width) and
         (m_logger <> nil) and (m_logger.level <= ll_debug) then
         m_logger.debug(Format(
@@ -2880,6 +2845,11 @@ begin
     end;
     apply_engine_state_to_compartments(engine_config.input_mode, engine_config.full_width_mode,
         engine_config.punctuation_full_width);
+    try
+        add_mode_button;
+    except
+        log_tsf_boundary_exception('AddModeButton');
+    end;
     if m_display_attribute_provider = nil then
     begin
         m_display_attribute_provider := TncDisplayAttributeProvider.create(
@@ -2930,6 +2900,7 @@ end;
 
 procedure TncTextService.deactivate_core;
 begin
+    remove_mode_button;
     cancel_mode_hint(True);
     m_mode_hint_activation_tick := 0;
     remove_terminal_ctrl_space_hook;
@@ -4056,6 +4027,7 @@ begin
     schedule_mode_hint(mhr_toggle);
 
     m_last_input_mode := next_input_mode;
+    sync_mode_button(next_input_mode);
     m_last_full_width_mode := full_width_mode;
     m_last_punctuation_full_width := punctuation_full_width;
     // The next ordinary key will normalize the compartments after Windows has
@@ -4086,25 +4058,13 @@ begin
     end;
 end;
 
-procedure TncTextService.toggle_input_mode_by_shortcut;
+procedure TncTextService.toggle_input_mode(const source: string;
+    out next_input_mode: TncInputMode; out got_state_from_host: Boolean);
 var
     input_mode: TncInputMode;
     full_width_mode: Boolean;
     punctuation_full_width: Boolean;
-    next_input_mode: TncInputMode;
-    got_state_from_host: Boolean;
-    state_source: string;
 begin
-    if m_shortcut_config.input_mode_toggle.disabled then
-    begin
-        Exit;
-    end;
-    if (m_logger <> nil) and (m_logger.level <= ll_debug) then
-    begin
-        m_logger.debug(Format('Input-mode shortcut trigger shortcut=%s session=%s',
-            [nc_shortcut_to_text(m_shortcut_config.input_mode_toggle), m_session_id]));
-    end;
-
     got_state_from_host := read_host_input_mode_or_cached(input_mode,
         full_width_mode, punctuation_full_width);
 
@@ -4122,7 +4082,7 @@ begin
         commit_pending_raw_text_before_mode_switch;
     end;
 
-    send_state_to_host(next_input_mode, full_width_mode, punctuation_full_width, 'shortcut');
+    send_state_to_host(next_input_mode, full_width_mode, punctuation_full_width, source);
 
     apply_engine_state_to_compartments(next_input_mode, full_width_mode, punctuation_full_width);
     save_engine_state_to_config(next_input_mode, full_width_mode, punctuation_full_width);
@@ -4131,6 +4091,25 @@ begin
     begin
         cancel_composition;
     end;
+end;
+
+procedure TncTextService.toggle_input_mode_by_shortcut;
+var
+    next_input_mode: TncInputMode;
+    got_state_from_host: Boolean;
+    state_source: string;
+begin
+    if m_shortcut_config.input_mode_toggle.disabled then
+    begin
+        Exit;
+    end;
+    if (m_logger <> nil) and (m_logger.level <= ll_debug) then
+    begin
+        m_logger.debug(Format('Input-mode shortcut trigger shortcut=%s session=%s',
+            [nc_shortcut_to_text(m_shortcut_config.input_mode_toggle), m_session_id]));
+    end;
+
+    toggle_input_mode('shortcut', next_input_mode, got_state_from_host);
 
     if (m_logger <> nil) and (m_logger.level <= ll_debug) then
     begin
@@ -4308,6 +4287,110 @@ begin
     begin
         m_logger.warn(Format('Open-settings shortcut failed: ShellExecute=%d',
             [NativeInt(shell_result)]));
+    end;
+end;
+
+procedure TncTextService.add_mode_button;
+var
+    button: TncInputModeButton;
+    hr: HRESULT;
+begin
+    remove_mode_button;
+    if m_thread_mgr = nil then
+    begin
+        Exit;
+    end;
+    button := TncInputModeButton.Create(CLSID_NcTextService, m_last_input_mode,
+        mode_button_clicked, mode_button_log);
+    m_mode_button_item := button;
+    m_mode_button := button;
+    hr := button.add_to(m_thread_mgr);
+    if m_logger <> nil then
+    begin
+        m_logger.info(Format('Mode button add hr=0x%s mode=%d',
+            [IntToHex(Cardinal(hr), 8), Ord(m_last_input_mode)]));
+    end;
+    if Failed(hr) then
+    begin
+        remove_mode_button;
+    end;
+end;
+
+procedure TncTextService.remove_mode_button;
+var
+    button: TncInputModeButton;
+begin
+    button := m_mode_button;
+    m_mode_button := nil;
+    if button <> nil then
+    begin
+        try
+            button.remove;
+        except
+            log_tsf_boundary_exception('ModeButton.Remove');
+        end;
+    end;
+    m_mode_button_item := nil;
+end;
+
+procedure TncTextService.sync_mode_button(const input_mode: TncInputMode);
+begin
+    if m_mode_button = nil then
+    begin
+        Exit;
+    end;
+    try
+        m_mode_button.set_mode(input_mode);
+    except
+        log_tsf_boundary_exception('ModeButton.SetMode');
+    end;
+end;
+
+procedure TncTextService.mode_button_clicked;
+var
+    next_input_mode: TncInputMode;
+    got_state_from_host: Boolean;
+    state_source: string;
+begin
+    try
+        // A click switches the mode as the configured shortcut does, whether
+        // or not that shortcut is on.
+        toggle_input_mode('mode_button', next_input_mode, got_state_from_host);
+        if m_logger <> nil then
+        begin
+            if got_state_from_host then
+            begin
+                state_source := 'host';
+            end
+            else
+            begin
+                state_source := 'local';
+            end;
+            m_logger.info(Format('Mode button toggled input mode -> %d source=%s',
+                [Ord(next_input_mode), state_source]));
+        end;
+        schedule_mode_hint(mhr_toggle);
+    except
+        log_tsf_boundary_exception('ModeButton.Click');
+    end;
+end;
+
+procedure TncTextService.mode_button_log(const debug: Boolean; const text: string);
+begin
+    if m_logger = nil then
+    begin
+        Exit;
+    end;
+    if debug then
+    begin
+        if m_logger.level <= ll_debug then
+        begin
+            m_logger.debug(text);
+        end;
+    end
+    else
+    begin
+        m_logger.info(text);
     end;
 end;
 
@@ -5206,6 +5289,7 @@ begin
     if state_synced then
     begin
         m_last_input_mode := next_input_mode;
+        sync_mode_button(next_input_mode);
         m_last_full_width_mode := next_full_width;
         m_last_punctuation_full_width := next_punctuation_full_width;
         if restore_conversion_preferences and
@@ -5421,6 +5505,10 @@ begin
             config.input_mode := host_input_mode;
             config.full_width_mode := host_full_width_mode;
             config.punctuation_full_width := host_punctuation_full_width;
+            // The host's mode is global: a switch made in another application
+            // or in the tray shows on this thread's button when it gets the
+            // focus, before its compartments follow at the next key.
+            sync_mode_button(host_input_mode);
         end;
         host_sync_error := m_ipc_client.last_error;
     end;

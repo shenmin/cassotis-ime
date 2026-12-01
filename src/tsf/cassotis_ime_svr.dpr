@@ -1,6 +1,7 @@
 library cassotis_ime_svr;
 
 {$R 'cassotis_ime_svr.res'}
+{$R 'cassotis_ime_mode_icons.res'}
 
 uses
     System.SysUtils,
