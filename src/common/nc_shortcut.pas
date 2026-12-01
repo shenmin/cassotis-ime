@@ -57,6 +57,12 @@ function nc_one_key_completion_key_code(
 function nc_one_key_completion_matches(
     const completion_key: TncOneKeyCompletionKey; const key_code: Word;
     const key_state: TncKeyState): Boolean;
+{ The completion key with Shift: only the first word of the hint. Paging by
+  Shift+Tab and Tab goes with the backtick as the completion key, so the two
+  never meet. }
+function nc_one_key_completion_word_matches(
+    const completion_key: TncOneKeyCompletionKey; const key_code: Word;
+    const key_state: TncKeyState): Boolean;
 function nc_candidate_page_key_conflicts_with_one_key_completion(
     const scheme: TncCandidatePageKeyScheme;
     const completion_key: TncOneKeyCompletionKey): Boolean;
@@ -267,6 +273,15 @@ function nc_one_key_completion_matches(
     const key_state: TncKeyState): Boolean;
 begin
     Result := (not key_state.shift_down) and (not key_state.ctrl_down) and
+        (not key_state.alt_down) and
+        (key_code = nc_one_key_completion_key_code(completion_key));
+end;
+
+function nc_one_key_completion_word_matches(
+    const completion_key: TncOneKeyCompletionKey; const key_code: Word;
+    const key_state: TncKeyState): Boolean;
+begin
+    Result := key_state.shift_down and (not key_state.ctrl_down) and
         (not key_state.alt_down) and
         (key_code = nc_one_key_completion_key_code(completion_key));
 end;

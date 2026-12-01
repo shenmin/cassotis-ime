@@ -3,8 +3,11 @@ unit nc_one_key_rerank_host;
 { Runs the LM one-key completion rerank off the keystroke path. The engine
   shows its lexical choice at once (the incumbent); this worker scores the
   request with the shared LM (background view, yielding to engine calls) and
-  hands a different choice back on the main thread, where the session applies
-  it only while the input and the visible completion are unchanged. }
+  hands its choice back on the main thread, where the session applies a
+  different one only while the input and the visible completion are
+  unchanged. Every task taken is answered, with the incumbent when nothing
+  changes or the model cannot be asked: the Tab area's continuation is asked
+  behind this answer (TncTabSettler). }
 
 interface
 
@@ -21,6 +24,11 @@ type
     TncOneKeyRerankResultEvent = reference to procedure(const task: TncOneKeyRerankTask;
         const chosen: Integer);
 
+    { The choice among a request's candidates: nc_char_lm_choose_completion
+      by default; tests give their own. False keeps the incumbent. }
+    TncOneKeyRerankChooser = reference to function(const model: IncCharLm;
+        const request: TncOneKeyRerankRequest; out chosen: Integer): Boolean;
+
     TncOneKeyRerankHost = class
     private
         m_lock: TCriticalSection;
@@ -31,26 +39,31 @@ type
         m_stopping: Boolean;
         m_char_lm: IncCharLm;
         m_result_event: TncOneKeyRerankResultEvent;
+        m_chooser: TncOneKeyRerankChooser;
         procedure execute;
         function pop(out task: TncOneKeyRerankTask; out model: IncCharLm): Boolean;
         function stopping: Boolean;
         procedure deliver(const task: TncOneKeyRerankTask; const chosen: Integer);
     public
-        constructor create(const result_event: TncOneKeyRerankResultEvent);
+        constructor create(const result_event: TncOneKeyRerankResultEvent;
+            const chooser: TncOneKeyRerankChooser = nil);
         destructor Destroy; override;
         procedure set_char_lm(const model: IncCharLm);
-        { Keeps only the latest task: an older one is stale by construction. }
-        procedure enqueue(const task: TncOneKeyRerankTask);
+        { Keeps only the latest task: an older one is stale by construction.
+          False when the task is not taken (nothing to choose among). }
+        function enqueue(const task: TncOneKeyRerankTask): Boolean;
     end;
 
 implementation
 
-constructor TncOneKeyRerankHost.create(const result_event: TncOneKeyRerankResultEvent);
+constructor TncOneKeyRerankHost.create(const result_event: TncOneKeyRerankResultEvent;
+    const chooser: TncOneKeyRerankChooser);
 begin
     inherited Create;
     m_lock := TCriticalSection.Create;
     m_wakeup := TEvent.Create(nil, False, False, '');
     m_result_event := result_event;
+    m_chooser := chooser;
     m_worker := TThread.CreateAnonymousThread(execute);
     m_worker.FreeOnTerminate := False;
     m_worker.Priority := tpLower;
@@ -90,8 +103,9 @@ begin
     end;
 end;
 
-procedure TncOneKeyRerankHost.enqueue(const task: TncOneKeyRerankTask);
+function TncOneKeyRerankHost.enqueue(const task: TncOneKeyRerankTask): Boolean;
 begin
+    Result := False;
     if (task.session_id = '') or (Length(task.request.candidates) < 2) then
         Exit;
     m_lock.Acquire;
@@ -104,6 +118,7 @@ begin
         m_lock.Release;
     end;
     m_wakeup.SetEvent;
+    Result := True;
 end;
 
 function TncOneKeyRerankHost.pop(out task: TncOneKeyRerankTask; out model: IncCharLm): Boolean;
@@ -157,10 +172,17 @@ begin
         m_wakeup.WaitFor(INFINITE);
         while pop(task, model) do
         begin
-            if (model <> nil) and nc_char_lm_choose_completion(model, task.request.context,
+            chosen := task.request.incumbent;
+            if Assigned(m_chooser) then
+            begin
+                if not m_chooser(model, task.request, chosen) then
+                    chosen := task.request.incumbent;
+            end
+            else if (model = nil) or (not nc_char_lm_choose_completion(model, task.request.context,
                 task.request.candidates, task.request.incumbent, task.request.typed_units,
-                chosen) and (chosen <> task.request.incumbent) then
-                deliver(task, chosen);
+                chosen)) then
+                chosen := task.request.incumbent;
+            deliver(task, chosen);
         end;
         model := nil;
     end;

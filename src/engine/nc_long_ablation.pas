@@ -38,7 +38,41 @@ type
         // A Tab continuation that rereads a typed character
         // (text_rereads_typed_syllables). Ablated, the continuations are
         // not checked, as before 2026-11-27.
-        la_tab_typed_reading);
+        la_tab_typed_reading,
+        // The text a Tab continuation is read after: 128 characters before the
+        // input, across sentence ends (c_tab_context_chars). Ablated, the last
+        // 12 characters of the sentence, as before 2026-11-29.
+        la_tab_context,
+        // The Tab hint for a syllable still being typed
+        // (refresh_partial_syllable_completion). Ablated, such a key has what
+        // the page's first candidate made of it, as before 2026-11-29.
+        la_tab_partial_syllable,
+        // What the user typed before continuing a text (nc_typed_memory).
+        // Ablated, nothing is learned and nothing learned is shown.
+        la_tab_memory,
+        // The next character after the whole reading of a short input
+        // (sure_next_only). Ablated, such a syllable end has no continuation
+        // of the model's, as before 2026-11-29.
+        la_tab_short_next,
+        // A completion of the dictionary's gives way to the model's answer
+        // where the model is sure enough of another character
+        // (dictionary_hint_gives_way, c_char_lm_dictionary_yield_probability).
+        // Ablated, the dictionary's completion keeps the Tab area and the
+        // model is not asked beside it.
+        la_tab_model_over_dictionary,
+        // A completion of the dictionary's that is not shown because it
+        // repeats the page's first candidate
+        // (completion_repeats_first_candidate) gives way to any answer of the
+        // model's. Ablated, it holds the Tab area as a shown one does, as
+        // before 2026-12-01, and the area stays blank where the model is not
+        // sure enough to take its place.
+        la_tab_hidden_hint,
+        // The hint of the key before, carried while the keys type along it
+        // (m_tab_carry), takes the place of a completion of the dictionary's
+        // only as the worker's answer would (dictionary_hint_gives_way).
+        // Ablated, it keeps the Tab area whatever the dictionary offers at
+        // the new key, as before 2026-12-01.
+        la_tab_carry_yield);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -53,7 +87,9 @@ const
         'short_nocontext', 'short_empty_context',
         'keystroke_whole_decode', 'second_slot_choice',
         'short_phrase', 'short_phrase_draft', 'repair_gate', 'short_phrase_rare_entry',
-        'tab_typed_reading');
+        'tab_typed_reading', 'tab_context', 'tab_partial_syllable', 'tab_memory',
+        'tab_short_next', 'tab_model_over_dictionary', 'tab_hidden_hint',
+        'tab_carry_yield');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

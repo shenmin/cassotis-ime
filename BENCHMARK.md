@@ -155,9 +155,38 @@ The public report uses four metrics suited to direct cross-version comparison un
 
 The detailed report additionally retains average keys saved per hit, incremental stability, wrong-prompt counts, whole-sentence hits, and internal-pool Oracle ranks for attribution. Oracle ranks keep strict character equality. Incremental stability is not published as a primary comparison because its eligible denominator depends on the prompts produced by each version and can be very small. Because the corpus supplies one reference, a plausible continuation with different wording still counts as a miss.
 
+This benchmark asks once, at a complete syllable and with nothing before the sentence, and a wrong prompt costs it nothing. After `v2.10.0`, where the typed letters are a syllable that also begins longer ones (`xi` of `xin` and `xing`), the completion area may show the character of a longer syllable when the language model expects the syllable to go on; at the complete syllables where this benchmark asks, such a prompt is always a miss. This shows here as a slightly lower `Local Completion Hit` and `Total Keys Saved`. Typed key by key, half of the keys at such letters are inside a longer syllable; what the prompt does to typing is measured by the Tab Typing Benchmark-1018 below.
+
 ### Latency Protocol
 
 The dictionary and runtime models are loaded and warmed before scored cases begin. Latency starts immediately before assigning the scored Pinyin prefix and includes long-sentence decoding, exact/transition lookup, language-model scoring, hysteresis, local correction during final candidate readback, and accepted continuation-model refinement. Continuation-model work that abstains or times out is asynchronous and does not delay the visible static result, so it is not added to visible latency. The measurement excludes process and model cold start, the preceding stability probe, report output, TSF-to-Host IPC, rendering, real inter-key timing, and learning writes. The engine is reset before every source sentence while dictionary connections, model sessions, and runtime caches remain open for the complete run.
+
+## Tab Typing Benchmark-1018
+
+### Case Construction and Scoring
+
+The two one-key completion benchmarks ask for one hint at one place: after whole syllables, and without the text before the sentence. Typing shows a hint after every key, two keys in three inside a syllable, with the document's text before the input, and the input begins again behind every commit. This benchmark types sentences key by key and uses the completion area as a typist would:
+
+- The cases are every sixteenth of the 16,300 fixed long sentences from the eighth on, 1,018 sentences, each with the novel's own text before it: up to 1,024 characters, as the text service reports the text before a composition.
+- Each letter of a sentence's reviewed full Pinyin is one key through the engine's key path. After every key the completion area is settled as the Host settles it: the immediate hint, the asynchronous one-key rerank and the asynchronous continuation, with the same models.
+- A hint is right when the displayed text is a beginning of the sentence, under the shared `他`/`她` rule, and goes beyond the characters whose syllables are typed in full; inside a syllable it has to give at least the character being typed.
+- The typist takes a right hint with the completion key when that saves two keys or more beyond the key itself. The key commits the hint, the text before the input then ends with it, and the rest of the sentence is typed as a new composition. What is left at the end of a sentence is committed with one more key.
+- The user dictionary is disabled, so nothing typed earlier is remembered; the search runs in deterministic-work mode and no asynchronous result is dropped for being late. A snapshot of the simplified base dictionary of the tested release is used.
+
+The public report uses five columns:
+
+- `Keys Saved`: the keys of typing every letter and one commit key a sentence, less the keys the typist needed, divided by the former.
+- `Hints Right`: the right hints divided by the hints shown, over the keys before a sentence's last one (what follows a sentence cannot be judged). Exact-word joins that only convert typed Pinyin are no hints here either.
+- `Tabs`: how often the typist took a hint.
+- `Key P95` and `Hint P95`: see the latency protocol.
+
+A typist who takes every right hint that pays and never a wrong one is the upper end of what the hints are worth; `Hints Right` says how much noise comes with them. The two have to be read together. Nor is `Keys Saved` typing speed: the time to read a hint, to pass over a wrong one and to correct a slip is not counted.
+
+Diagnostic modes are not part of the official table: one gives the run a fresh user dictionary and types the text between two cases as well (not measured), which amounts to writing the whole novel in order and measures what the engine remembers of typed text; another lets the typist take a hint's first word where the whole hint is wrong and that word is right.
+
+### Latency Protocol
+
+Both latencies start immediately before a key is handed to the engine. `Key` ends when the page of candidates has been read; `Hint` ends when the completion area is settled, which includes the asynchronous work that the Host runs off the keystroke path. Model loading, report output, TSF-to-Host IPC, rendering and real inter-key timing are excluded. The engine is reset before every sentence while dictionary connections, model sessions and runtime caches stay open.
 
 ## Latency Statistics
 
@@ -168,11 +197,11 @@ Latency columns are reported in milliseconds:
 - `P95`: nearest-rank 95th percentile; 95% of measured queries complete at or below this value.
 - `Max`: largest per-query decode time in the run.
 
-These values quantify complete-query engine performance and long-tail cost. They are not incremental keystroke-to-display latency and must not be presented as end-to-end typing latency. Comparisons are meaningful only when the machine, operating system, power profile, release build settings, corpus order, and dictionary snapshot are controlled. From `v2.0.0` the language model runs on one thread per processor core (at least four, at most eight), so latency also depends on the number of cores.
+Except for the Tab typing benchmark, these values quantify complete-query engine performance and long-tail cost and are not incremental keystroke-to-display latency; the two latencies of the Tab typing benchmark are taken per key, on the engine's side only. None of them may be presented as end-to-end typing latency. Comparisons are meaningful only when the machine, operating system, power profile, release build settings, corpus order, and dictionary snapshot are controlled. From `v2.0.0` the language model runs on one thread per processor core (at least four, at most eight), so latency also depends on the number of cores.
 
 ## Result Publication
 
-Version-specific results for the four benchmarks appear in [README.md](README.md). The short-word completion benchmark begins with `v1.15.0`. Long-sentence completion results through `v1.17.0` used the legacy whole-sentence exact criterion; the local-continuation criterion starts with the next formally evaluated release and is not backfilled. This document defines their shared source, case construction, accuracy scoring, and latency protocols.
+Version-specific results for the five benchmarks appear in [README.md](README.md). The short-word completion benchmark begins with `v1.15.0`, the Tab typing benchmark with `v2.10.0` as its baseline. Long-sentence completion results through `v1.17.0` used the legacy whole-sentence exact criterion; the local-continuation criterion starts with the next formally evaluated release and is not backfilled. This document defines their shared source, case construction, accuracy scoring, and latency protocols.
 
 ## Notes
 

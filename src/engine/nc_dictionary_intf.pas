@@ -100,6 +100,18 @@ type
           the readings of keys the parser takes for initials (ng: 嗯). }
         function lookup_key_single_chars(const pinyin: string;
             out results: TncCandidateList): Boolean; virtual;
+        { The characters whose reading begins with the letters of a syllable
+          still being typed, heaviest first, at most limit, each with that
+          reading (one entry of syllables a character). }
+        function lookup_syllable_prefix_chars(const letters: string; const limit: Integer;
+            out chars, syllables: TArray<string>): Boolean; virtual;
+        { What the user typed before (nc_typed_memory): a run of typed text
+          to learn from (its characters from new_from on are new), and what
+          follows the end of a text there; with allowed_first, beginning with
+          one of those characters. Nothing without a user dictionary. }
+        procedure learn_typed_run(const run: string; const new_from: Integer); virtual;
+        function lookup_typed_continuation(const typed, allowed_first: string;
+            out suffix: string; out anchor_chars, support, total: Integer): Boolean; virtual;
         procedure begin_learning_batch; virtual;
         procedure commit_learning_batch; virtual;
         procedure rollback_learning_batch; virtual;
@@ -478,6 +490,28 @@ function TncDictionaryProvider.lookup_key_single_chars(const pinyin: string;
     out results: TncCandidateList): Boolean;
 begin
     SetLength(results, 0);
+    Result := False;
+end;
+
+function TncDictionaryProvider.lookup_syllable_prefix_chars(const letters: string;
+    const limit: Integer; out chars, syllables: TArray<string>): Boolean;
+begin
+    SetLength(chars, 0);
+    SetLength(syllables, 0);
+    Result := False;
+end;
+
+procedure TncDictionaryProvider.learn_typed_run(const run: string; const new_from: Integer);
+begin
+end;
+
+function TncDictionaryProvider.lookup_typed_continuation(const typed, allowed_first: string;
+    out suffix: string; out anchor_chars, support, total: Integer): Boolean;
+begin
+    suffix := '';
+    anchor_chars := 0;
+    support := 0;
+    total := 0;
     Result := False;
 end;
 

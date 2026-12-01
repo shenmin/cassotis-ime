@@ -37,6 +37,7 @@
 | `pinyin_scheme` | 拼音输入方案 | `full-pinyin` / `microsoft-shuangpin` / `xiaohe-shuangpin` / `ziranma-shuangpin` / `sogou-shuangpin` / `ziguang-shuangpin` / `pinyinjiajia-shuangpin` / `zhinengabc-shuangpin` | `full-pinyin` | `pinyin_scheme=microsoft-shuangpin` | 可选择全拼或七种双拼方案，无法识别的值回退为全拼。 |
 | `wubi_mixed` | 五笔混输 | `true` / `false` | `false` | `wubi_mixed=true` | 开启后五笔 86 编码与全拼在同一模式下混打，`pinyin_scheme` 按全拼处理。只用简体：与 `[dictionary]` 的 `variant=traditional` 同时出现时以五笔混输为准、改回简体。也可在“设置 > 常规 > 输入 > 输入方案”中选“五笔混输（86）”。 |
 | `wubi_context_order` | 五笔重码按上下文排序 | `true` / `false` | `true` | `wubi_context_order=false` | 仅在五笔混输下生效：有前文时，语言模型把最合前文的重码排到首位，其余保持码表顺序；关闭后始终按码表顺序。对应设置中“输入方案”右侧的“重码按上下文排序”。 |
+| `tab_memory` | 记住打过的话 | `true` / `false` | `true` | `tab_memory=false` | 打过两次的片段（两三个字和它后面的一个字）记入用户词库并从此计数；同样的前文后面三次以上接同一个字、且占这段前文各种接法的一半以上时，以后打到这里，补全区就提示这个字和照此接下去的内容。只打过一次的内容不写入磁盘（本次开机期间留在内存里，用来认出第二次），字母、数字和标点不记录。关闭后不再记录，也不使用已记录的内容；清空用户词库时一并清除。对应“设置 > 按键 > 一键补全”中的“记住打过的话”。 |
 | `full_width_mode` | 全角输出模式 | `true` / `false` | `false` | `full_width_mode=false` | 开启后 ASCII 字符映射为全角形式。运行时可按 Shift+Space 切换。 |
 | `punctuation_full_width` | 中文标点风格 | `true` / `false` | `true` | `punctuation_full_width=true` | 开启后标点键按中文习惯输出，半角例外见 `[punctuation]` 段。运行时可按 Ctrl+句号 切换。 |
 | `decimal_period_after_digit` | 连续输入数字后使用小数点 | `true` / `false` | `true` | `decimal_period_after_digit=true` | 中文标点模式下，连续键入数字后紧接着按句号键，输出 `.` 而不是 `。`；不根据光标前已有或粘贴的文本判断，移动光标或输入其他按键后不再转换。设置中选为英文标点时，此选项不可操作，但保留勾选状态。 |
@@ -136,7 +137,7 @@
 | `full_width_toggle` | 全角模式切换 | 快捷键文本 | `Shift+Space` | 切换 ASCII 半角与全角输出。 |
 | `open_settings` | 打开设置 | 快捷键文本 | `Ctrl+Shift+F10` | 打开设置窗口。 |
 | `candidate_page_keys` | 候选翻页按键方案 | `minus-plus` / `brackets` / `comma-period` / `semicolon-quote` / `shift-tab` | `minus-plus` | 分别表示 `-/=`、`[/]`、`,/.`、`;/'`、`Shift+Tab/Tab`。 |
-| `one_key_completion_key` | 一键补全触发按键 | `tab` / `backtick` | `tab` | 接受候选窗底部一键补全区的唯一结果。完整匹配的自定义短语优先于自动补全，不受音节数限制；未匹配时使用原有预测补全。`backtick` 表示反引号键 `` ` ``。 |
+| `one_key_completion_key` | 一键补全触发按键 | `tab` / `backtick` | `tab` | 接受候选窗底部一键补全区的唯一结果。完整匹配的自定义短语优先于自动补全，不受音节数限制；未匹配时使用原有预测补全。`backtick` 表示反引号键 `` ` ``。按住 Shift 再按触发键，只上屏提示里的第一个词。 |
 | `second_third_candidate_keys` | 第二、第三候选的按键 | `none` / `semicolon-quote` / `minus-plus` / `brackets` / `comma-period` | `none` | 输入拼音时，一组按键的左键选第二个候选，右键选第三个候选（如 `semicolon-quote`：`;` 选第二个，`'` 选第三个），数字键照常可用；没有正在输入的拼音时，两个键照常输入标点。用 `semicolon-quote` 时 `'` 不再分隔音节；微软、搜狗、紫光双拼中，声母后的 `;` 仍是韵母 ing。按住 Shift 时仍是标点。 |
 | `select_character_keys` | 以词定字的按键 | `none` / `brackets` / `minus-plus` / `comma-period` / `semicolon-quote` | `none` | 输入拼音时，一组按键的左键上屏当前候选词的第一个字，右键上屏最后一个字（如 `brackets`：输入 ciku 按 `[` 得到“词”），其余拼音一并清除，这样上屏的字不计入学习；没有正在输入的拼音时，两个键照常输入标点。按住 Shift 时仍是标点。 |
 
@@ -188,6 +189,7 @@ input_mode=0
 pinyin_scheme=full-pinyin
 wubi_mixed=false
 wubi_context_order=true
+tab_memory=true
 full_width_mode=false
 punctuation_full_width=true
 decimal_period_after_digit=true

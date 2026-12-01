@@ -18,6 +18,7 @@ uses
     nc_pinyin_parser,
     nc_exact_component_sort,
     nc_long_ablation,
+    nc_typed_memory,
     nc_sqlite;
 
 type
@@ -163,6 +164,11 @@ type
         m_mixed_abbreviation_cache: TDictionary<string, TncCandidateList>;
         m_word_completion_cache: TDictionary<string, TncOneKeyCompletionList>;
         m_next_character_cache: TDictionary<string, TArray<string>>;
+        // lookup_syllable_prefix_chars: a character and its syllable alternate.
+        m_syllable_prefix_cache: TDictionary<string, TArray<string>>;
+        // What the user typed before, shared by every session of the process
+        // (not owned), and the learned runs until its table is pruned.
+        m_typed_memory: TncTypedMemory;
         m_lookup_result_cache_order: TQueue<string>;
         m_exact_lookup_result_cache: TDictionary<string, TncCandidateList>;
         m_exact_lookup_result_cache_order: TQueue<string>;
@@ -225,6 +231,7 @@ type
         function user_storage_text(const table_name, pinyin, text: string): string;
         function variant_char(const simplified, traditional: Word): string; inline;
         function ensure_open: Boolean;
+        function typed_memory: TncTypedMemory;
         function open_internal(const defer_optional_model_loads: Boolean): Boolean;
         procedure open_user_connection;
         function get_module_dir: string;
@@ -418,6 +425,11 @@ type
         function get_single_char_readings(const text_unit: string): TArray<string>; override;
         function lookup_key_single_chars(const pinyin: string;
             out results: TncCandidateList): Boolean; override;
+        function lookup_syllable_prefix_chars(const letters: string; const limit: Integer;
+            out chars, syllables: TArray<string>): Boolean; override;
+        procedure learn_typed_run(const run: string; const new_from: Integer); override;
+        function lookup_typed_continuation(const typed, allowed_first: string;
+            out suffix: string; out anchor_chars, support, total: Integer): Boolean; override;
         function is_low_evidence_admin_place_alias_user_entry(const pinyin: string;
             const text: string; const latest_choice_text: string = '';
             const user_weight: Integer = -1; const commit_count: Integer = -1): Boolean; override;
@@ -770,6 +782,13 @@ const
         ');' + sLineBreak +
         sLineBreak +
         'CREATE INDEX IF NOT EXISTS idx_dict_user_penalty_pinyin ON dict_user_penalty(pinyin);' + sLineBreak +
+        sLineBreak +
+        'CREATE TABLE IF NOT EXISTS dict_user_typed_gram (' + sLineBreak +
+        '    text TEXT NOT NULL PRIMARY KEY,' + sLineBreak +
+        '    count INTEGER DEFAULT 0,' + sLineBreak +
+        '    followed INTEGER DEFAULT 0,' + sLineBreak +
+        '    last_used INTEGER DEFAULT 0' + sLineBreak +
+        ') WITHOUT ROWID;' + sLineBreak +
         sLineBreak +
         'CREATE TABLE IF NOT EXISTS dict_user_bigram (' + sLineBreak +
         '    left_text TEXT NOT NULL,' + sLineBreak +
@@ -2764,6 +2783,7 @@ begin
     m_mixed_abbreviation_cache := TDictionary<string, TncCandidateList>.Create;
     m_word_completion_cache := TDictionary<string, TncOneKeyCompletionList>.Create;
     m_next_character_cache := TDictionary<string, TArray<string>>.Create;
+    m_syllable_prefix_cache := TDictionary<string, TArray<string>>.Create;
     m_lookup_result_cache_order := TQueue<string>.Create;
     m_exact_lookup_result_cache := TDictionary<string, TncCandidateList>.Create;
     m_exact_lookup_result_cache_order := TQueue<string>.Create;
@@ -3022,6 +3042,11 @@ begin
     begin
         m_next_character_cache.Free;
         m_next_character_cache := nil;
+    end;
+    if m_syllable_prefix_cache <> nil then
+    begin
+        m_syllable_prefix_cache.Free;
+        m_syllable_prefix_cache := nil;
     end;
     if m_lookup_result_cache_order <> nil then
     begin
@@ -7300,6 +7325,18 @@ begin
     if not connection.exec(
         'CREATE INDEX IF NOT EXISTS idx_dict_user_long_completion_feedback_anchor ' +
         'ON dict_user_long_completion_feedback(anchor_path, accept_count DESC, last_used DESC);') then
+    begin
+        Result := False;
+        Exit;
+    end;
+
+    if not connection.exec(
+        'CREATE TABLE IF NOT EXISTS dict_user_typed_gram (' +
+        'text TEXT NOT NULL PRIMARY KEY,' +
+        'count INTEGER DEFAULT 0,' +
+        'followed INTEGER DEFAULT 0,' +
+        'last_used INTEGER DEFAULT 0' +
+        ') WITHOUT ROWID;') then
     begin
         Result := False;
         Exit;
@@ -11958,6 +11995,10 @@ begin
     begin
         m_next_character_cache.Clear;
     end;
+    if m_syllable_prefix_cache <> nil then
+    begin
+        m_syllable_prefix_cache.Clear;
+    end;
     if m_lookup_result_cache_order <> nil then
     begin
         m_lookup_result_cache_order.Clear;
@@ -16139,6 +16180,229 @@ begin
     Result := Length(results) > 0;
 end;
 
+function TncSqliteDictionary.lookup_syllable_prefix_chars(const letters: string;
+    const limit: Integer; out chars, syllables: TArray<string>): Boolean;
+const
+    // A syllable's heaviest characters; the rest are too rare to be what a
+    // sentence goes on with.
+    c_per_syllable = 24;
+    select_sql = 'SELECT text, weight FROM dict_base WHERE pinyin = ?1 ' +
+        'AND length(text) = 1 ORDER BY weight DESC, text ASC LIMIT ?2';
+type
+    TEntry = record
+        text, syllable: string;
+        weight: Integer;
+    end;
+var
+    key, cache_key, syllable: string;
+    cached: TArray<string>;
+    entries: TList<TEntry>;
+    entry: TEntry;
+    seen: TDictionary<string, Integer>;
+    stmt: Psqlite3_stmt;
+    idx, at: Integer;
+begin
+    SetLength(chars, 0);
+    SetLength(syllables, 0);
+    Result := False;
+    key := LowerCase(Trim(letters));
+    if (key = '') or (limit <= 0) or (not m_base_ready) or (m_base_connection = nil) then
+        Exit;
+    cache_key := key + #1 + IntToStr(limit);
+    if (m_syllable_prefix_cache <> nil) and
+        m_syllable_prefix_cache.TryGetValue(cache_key, cached) then
+    begin
+        SetLength(chars, Length(cached) div 2);
+        SetLength(syllables, Length(cached) div 2);
+        for idx := 0 to High(chars) do
+        begin
+            chars[idx] := cached[2 * idx];
+            syllables[idx] := cached[2 * idx + 1];
+        end;
+        Exit(Length(chars) > 0);
+    end;
+    entries := TList<TEntry>.Create;
+    seen := TDictionary<string, Integer>.Create;
+    try
+        for syllable in nc_canonical_pinyin_syllables_starting_with(key) do
+        begin
+            stmt := nil;
+            try
+                if m_base_connection.prepare(select_sql, stmt) and
+                    m_base_connection.bind_text(stmt, 1, syllable) and
+                    m_base_connection.bind_int(stmt, 2, c_per_syllable) then
+                    while m_base_connection.step(stmt) = SQLITE_ROW do
+                    begin
+                        entry.text := m_base_connection.column_text(stmt, 0);
+                        entry.syllable := syllable;
+                        entry.weight := m_base_connection.column_int(stmt, 1);
+                        // One UTF-16 unit: a surrogate pair is no everyday character.
+                        if Length(entry.text) <> 1 then
+                            Continue;
+                        // A character of two such readings keeps the heavier.
+                        if seen.TryGetValue(entry.text, at) then
+                        begin
+                            if entries[at].weight < entry.weight then
+                                entries[at] := entry;
+                        end
+                        else
+                        begin
+                            seen.Add(entry.text, entries.Count);
+                            entries.Add(entry);
+                        end;
+                    end;
+            finally
+                if stmt <> nil then
+                    m_base_connection.finalize(stmt);
+            end;
+        end;
+        entries.Sort(TComparer<TEntry>.Construct(
+            function(const left, right: TEntry): Integer
+            begin
+                Result := right.weight - left.weight;
+                if Result = 0 then
+                    Result := CompareStr(left.text, right.text);
+            end));
+        SetLength(chars, Min(limit, entries.Count));
+        SetLength(syllables, Length(chars));
+        SetLength(cached, 2 * Length(chars));
+        for idx := 0 to High(chars) do
+        begin
+            chars[idx] := entries[idx].text;
+            syllables[idx] := entries[idx].syllable;
+            cached[2 * idx] := chars[idx];
+            cached[2 * idx + 1] := syllables[idx];
+        end;
+    finally
+        seen.Free;
+        entries.Free;
+    end;
+    if m_syllable_prefix_cache <> nil then
+    begin
+        if m_syllable_prefix_cache.Count >= 2048 then
+            m_syllable_prefix_cache.Clear;
+        m_syllable_prefix_cache.AddOrSetValue(cache_key, cached);
+    end;
+    Result := Length(chars) > 0;
+end;
+
+// What the user typed before, read from its table the first time.
+function TncSqliteDictionary.typed_memory: TncTypedMemory;
+const
+    select_sql = 'SELECT text, count, followed, last_used FROM dict_user_typed_gram ' +
+        'ORDER BY last_used DESC, count DESC LIMIT ?1';
+var
+    stmt: Psqlite3_stmt;
+    rows: TList<TncTypedGram>;
+    item: TncTypedGram;
+begin
+    Result := nil;
+    if (m_user_db_path = '') or (not ensure_open) or (not m_user_ready) or
+        (m_user_connection = nil) then
+        Exit;
+    if m_typed_memory = nil then
+        m_typed_memory := nc_typed_memory_for(m_user_db_path);
+    Result := m_typed_memory;
+    if Result.loaded then
+        Exit;
+    rows := TList<TncTypedGram>.Create;
+    stmt := nil;
+    try
+        if m_user_connection.prepare(select_sql, stmt) and
+            m_user_connection.bind_int(stmt, 1, c_typed_gram_limit) then
+            while m_user_connection.step(stmt) = SQLITE_ROW do
+            begin
+                item.text := m_user_connection.column_text(stmt, 0);
+                item.count := m_user_connection.column_int(stmt, 1);
+                item.followed := m_user_connection.column_int(stmt, 2);
+                item.last_used := m_user_connection.column_int(stmt, 3);
+                rows.Add(item);
+            end;
+        Result.load(rows.ToArray);
+    finally
+        if stmt <> nil then
+            m_user_connection.finalize(stmt);
+        rows.Free;
+    end;
+end;
+
+procedure TncSqliteDictionary.learn_typed_run(const run: string; const new_from: Integer);
+const
+    upsert_sql = 'INSERT OR REPLACE INTO dict_user_typed_gram(text, count, followed, last_used) ' +
+        'VALUES (?1, ?2, ?3, ?4)';
+    prune_sql = 'DELETE FROM dict_user_typed_gram WHERE text NOT IN (' +
+        'SELECT text FROM dict_user_typed_gram ORDER BY last_used DESC, count DESC LIMIT ?1)';
+var
+    memory: TncTypedMemory;
+    changed: TArray<TncTypedGram>;
+    item: TncTypedGram;
+    stmt: Psqlite3_stmt;
+    now_value: Int64;
+    keep: Integer;
+begin
+    memory := typed_memory;
+    if (memory = nil) or (run = '') then
+        Exit;
+    now_value := DateTimeToUnix(Now, False);
+    memory.learn(run, new_from, now_value);
+    changed := memory.take_changed;
+    if Length(changed) = 0 then
+        Exit;
+    // One transaction and one statement for the rows of a run.
+    begin_learning_batch;
+    stmt := nil;
+    try
+        if m_user_connection.prepare(upsert_sql, stmt) then
+            for item in changed do
+            begin
+                if m_user_connection.bind_text(stmt, 1, item.text) and
+                    m_user_connection.bind_int(stmt, 2, item.count) and
+                    m_user_connection.bind_int(stmt, 3, item.followed) and
+                    m_user_connection.bind_int(stmt, 4, Integer(item.last_used)) then
+                    m_user_connection.step(stmt);
+                m_user_connection.reset(stmt);
+                m_user_connection.clear_bindings(stmt);
+            end;
+    finally
+        if stmt <> nil then
+            m_user_connection.finalize(stmt);
+        commit_learning_batch;
+    end;
+    // The memory dropped its oldest rows: the table follows.
+    if not memory.take_pruned(keep) then
+        Exit;
+    stmt := nil;
+    try
+        if m_user_connection.prepare(prune_sql, stmt) and
+            m_user_connection.bind_int(stmt, 1, keep) then
+            m_user_connection.step(stmt);
+    finally
+        if stmt <> nil then
+            m_user_connection.finalize(stmt);
+    end;
+end;
+
+function TncSqliteDictionary.lookup_typed_continuation(const typed, allowed_first: string;
+    out suffix: string; out anchor_chars, support, total: Integer): Boolean;
+var
+    memory: TncTypedMemory;
+    continuation: TncTypedContinuation;
+begin
+    suffix := '';
+    anchor_chars := 0;
+    support := 0;
+    total := 0;
+    memory := typed_memory;
+    Result := (memory <> nil) and memory.continue_text(typed, allowed_first, continuation);
+    if Result then
+    begin
+        suffix := continuation.suffix;
+        anchor_chars := continuation.anchor_chars;
+        support := continuation.support;
+        total := continuation.total;
+    end;
+end;
+
 procedure TncSqliteDictionary.prune_suspicious_user_entries;
 const
     select_entries_sql =
@@ -19641,6 +19905,7 @@ begin
                 'DELETE FROM dict_user_completion_feedback;')) or
             (not m_user_connection.exec(
                 'DELETE FROM dict_user_long_completion_feedback;')) or
+            (not m_user_connection.exec('DELETE FROM dict_user_typed_gram;')) or
             (not m_user_connection.exec('DELETE FROM dict_user_penalty;')) or
             (not m_user_connection.exec('DELETE FROM dict_user_bigram;')) or
             (not m_user_connection.exec('DELETE FROM dict_user_trigram;')) or
@@ -19663,6 +19928,9 @@ begin
         m_query_path_prune_countdown := 64;
         m_query_path_penalty_prune_countdown := 64;
         m_context_query_choice_prune_countdown := 64;
+        // The memory of typed text forgets with its table, for every session.
+        if m_user_db_path <> '' then
+            nc_typed_memory_for(m_user_db_path).clear;
         note_user_data_changed;
         m_literal_user_words_available := 0;
         Result := True;

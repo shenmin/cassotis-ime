@@ -32,10 +32,14 @@ uses
 
 type
     TncEngineHost = class;
+    TncTabSettler = class;
 
     TncHostSession = class
     private
         m_owner: TncEngineHost;
+        // Tests: the settler of the session's Tab area where there is no
+        // owner to have one.
+        m_tab_settler: TncTabSettler;
         m_session_id: string;
         m_instance_id: UInt64;
         m_last_activity_tick: UInt64;
@@ -146,12 +150,62 @@ type
             out candidate_generation: UInt64): Boolean;
         procedure hide_candidate_window;
         property engine: TncEngine read m_engine;
+        // The completion the candidate window has.
+        property one_key_completion: TncOneKeyCompletion read m_one_key_completion;
+        property tab_settler: TncTabSettler read m_tab_settler write m_tab_settler;
         property instance_id: UInt64 read m_instance_id;
         property last_activity_tick: UInt64 read m_last_activity_tick;
         property release_requested: Boolean read m_release_requested;
         property last_caret: TPoint read m_last_caret;
         property has_caret: Boolean read m_has_caret;
         property caret_line_height: Integer read m_caret_line_height;
+    end;
+
+    { The session a background answer of the Tab area is for while it is
+      there and active, nil otherwise. Called with the settler's lock held. }
+    TncTabSessionLookup = reference to function(const session_id: string;
+        const instance_id: UInt64): TncHostSession;
+
+    { Settles a session's Tab area behind its candidates, off the keystroke
+      path: the one-key rerank first, the continuation behind its answer, so
+      that the continuation is weighed against the completion the rerank left.
+      The benchmark runners settle it in that order, and until 2026-11-29 the
+      host asked for both at once and took whichever answer came first. An
+      answer is applied only to the candidates it was asked for. }
+    TncTabSettler = class
+    private
+        m_lock: TCriticalSection;
+        m_lookup: TncTabSessionLookup;
+        m_completion_host: TncLocalCompletionHost;
+        m_rerank_host: TncOneKeyRerankHost;
+        // Being destroyed: the answers still on their way do nothing.
+        m_closing: Boolean;
+        m_reranks_asked: Integer;
+        m_reranks_answered: Integer;
+        m_continuations_asked: Integer;
+        m_continuations_answered: Integer;
+        function queue_rerank(const session: TncHostSession): Boolean;
+        procedure queue_continuation(const session: TncHostSession);
+        procedure handle_rerank(const task: TncOneKeyRerankTask; const chosen: Integer);
+        procedure handle_continuation(const task: TncLocalCompletionTask;
+            const completion_result: TncLongNeuralCompletionResult);
+    public
+        // lock guards the sessions lookup finds; both are the caller's.
+        // chooser and deterministic are for tests: a rerank choice of their
+        // own, and a continuation worker that reports every answer and drops
+        // none for being late.
+        constructor create(const lock: TCriticalSection; const lookup: TncTabSessionLookup;
+            const chooser: TncOneKeyRerankChooser = nil; const deterministic: Boolean = False);
+        destructor Destroy; override;
+        procedure set_char_lm(const model: IncCharLm);
+        // The candidates or the completion of a session changed (the lock is
+        // held): ask for what settles its Tab area.
+        procedure settle(const session: TncHostSession);
+        property reranks_asked: Integer read m_reranks_asked;
+        property reranks_answered: Integer read m_reranks_answered;
+        property continuations_asked: Integer read m_continuations_asked;
+        // In a deterministic settler the worker's abstentions count as well.
+        property continuations_answered: Integer read m_continuations_answered;
     end;
 
     TncEngineHost = class
@@ -179,8 +233,7 @@ type
         m_next_session_instance_id: UInt64;
         m_config: TncEngineConfig;
         m_long_local_repair: IncLongLocalRepair;
-        m_local_completion_host: TncLocalCompletionHost;
-        m_one_key_rerank_host: TncOneKeyRerankHost;
+        m_tab_settler: TncTabSettler;
         // One shared character LM session (loaded on first use). The engine
         // sessions use it directly; the Tab worker through background_view.
         m_char_lm_host: TncCharLmHost;
@@ -224,14 +277,6 @@ type
         // refreshes every session: its pages were built from the old data.
         function change_user_dictionary(const session_id: string;
             const change: TFunc<TncEngine, Boolean>): Boolean;
-        procedure queue_long_neural_completion(
-            const session: TncHostSession);
-        procedure handle_long_neural_completion(
-            const task: TncLocalCompletionTask;
-            const completion_result: TncLongNeuralCompletionResult);
-        procedure queue_one_key_rerank(const session: TncHostSession);
-        procedure handle_one_key_rerank(const task: TncOneKeyRerankTask;
-            const chosen: Integer);
     public
         constructor create;
         destructor Destroy; override;
@@ -1134,6 +1179,7 @@ var
     selection_changed: Boolean;
     input_changed: Boolean;
     previous_visible_rows: Integer;
+    settler: TncTabSettler;
 begin
     previous_visible_rows := Length(m_candidate_pages);
     input_changed := m_preedit_text <> preedit_text;
@@ -1177,10 +1223,13 @@ begin
     end;
     // The engine owns eligibility, including guarded static long-hint challenges.
     // An empty-only gate here would diverge from the benchmark/runtime contract.
-    if changed and (m_owner <> nil) then
+    if changed then
     begin
-        m_owner.queue_long_neural_completion(Self);
-        m_owner.queue_one_key_rerank(Self);
+        settler := m_tab_settler;
+        if (settler = nil) and (m_owner <> nil) then
+            settler := m_owner.m_tab_settler;
+        if settler <> nil then
+            settler.settle(Self);
     end;
 end;
 
@@ -1583,16 +1632,89 @@ begin
     end;
 end;
 
-procedure TncEngineHost.queue_long_neural_completion(
-    const session: TncHostSession);
+constructor TncTabSettler.create(const lock: TCriticalSection;
+    const lookup: TncTabSessionLookup; const chooser: TncOneKeyRerankChooser;
+    const deterministic: Boolean);
+begin
+    inherited create;
+    m_lock := lock;
+    m_lookup := lookup;
+    if deterministic then
+        m_completion_host := TncLocalCompletionHost.create(nil,
+            procedure(const task: TncLocalCompletionTask; const accepted: Boolean;
+                const completion_result: TncLongNeuralCompletionResult)
+            begin
+                if accepted then
+                    handle_continuation(task, completion_result)
+                else
+                    Inc(m_continuations_answered);
+            end, True)
+    else
+        m_completion_host := TncLocalCompletionHost.create(
+            procedure(const task: TncLocalCompletionTask;
+                const completion_result: TncLongNeuralCompletionResult)
+            begin
+                handle_continuation(task, completion_result);
+            end);
+    m_rerank_host := TncOneKeyRerankHost.create(
+        procedure(const task: TncOneKeyRerankTask; const chosen: Integer)
+        begin
+            handle_rerank(task, chosen);
+        end, chooser);
+end;
+
+destructor TncTabSettler.Destroy;
+begin
+    // Waiting for a worker on the main thread runs the answers queued there
+    // meanwhile: they find the settler closing and do nothing. The rerank's
+    // worker goes first, since its answers ask the continuation's.
+    m_closing := True;
+    FreeAndNil(m_rerank_host);
+    FreeAndNil(m_completion_host);
+    inherited;
+end;
+
+procedure TncTabSettler.set_char_lm(const model: IncCharLm);
+begin
+    if m_completion_host <> nil then
+        m_completion_host.set_char_lm(model);
+    if m_rerank_host <> nil then
+        m_rerank_host.set_char_lm(model);
+end;
+
+procedure TncTabSettler.settle(const session: TncHostSession);
+begin
+    // The rerank first. Its answer comes back whatever it chose and asks for
+    // the continuation (handle_rerank); with no rerank to make the
+    // continuation is asked at once.
+    if not queue_rerank(session) then
+        queue_continuation(session);
+end;
+
+function TncTabSettler.queue_rerank(const session: TncHostSession): Boolean;
+var
+    task: TncOneKeyRerankTask;
+begin
+    Result := False;
+    if m_closing or (m_rerank_host = nil) or (session = nil) or (session.engine = nil) then
+        Exit;
+    task := Default(TncOneKeyRerankTask);
+    if not session.engine.get_one_key_rerank_request(task.request) then
+        Exit;
+    task.session_id := session.m_session_id;
+    task.session_instance_id := session.instance_id;
+    task.candidate_generation := session.candidate_generation;
+    Result := m_rerank_host.enqueue(task);
+    if Result then
+        Inc(m_reranks_asked);
+end;
+
+procedure TncTabSettler.queue_continuation(const session: TncHostSession);
 var
     task: TncLocalCompletionTask;
 begin
-    if (session = nil) or (session.engine = nil) or
-        (m_local_completion_host = nil) then
-    begin
+    if m_closing or (m_completion_host = nil) or (session = nil) or (session.engine = nil) then
         Exit;
-    end;
     task := Default(TncLocalCompletionTask);
     if not session.engine.get_long_neural_completion_request(
         task.request) then
@@ -1602,62 +1724,56 @@ begin
     task.session_id := session.m_session_id;
     task.session_instance_id := session.instance_id;
     task.candidate_generation := session.candidate_generation;
-    m_local_completion_host.enqueue(task);
+    m_completion_host.enqueue(task);
+    Inc(m_continuations_asked);
 end;
 
-procedure TncEngineHost.queue_one_key_rerank(const session: TncHostSession);
-var
-    task: TncOneKeyRerankTask;
-begin
-    if (session = nil) or (session.engine = nil) or
-        (m_one_key_rerank_host = nil) then
-    begin
-        Exit;
-    end;
-    task := Default(TncOneKeyRerankTask);
-    if not session.engine.get_one_key_rerank_request(task.request) then
-    begin
-        Exit;
-    end;
-    task.session_id := session.m_session_id;
-    task.session_instance_id := session.instance_id;
-    task.candidate_generation := session.candidate_generation;
-    m_one_key_rerank_host.enqueue(task);
-end;
-
-procedure TncEngineHost.handle_one_key_rerank(const task: TncOneKeyRerankTask;
+procedure TncTabSettler.handle_rerank(const task: TncOneKeyRerankTask;
     const chosen: Integer);
 var
     session: TncHostSession;
     new_generation: UInt64;
 begin
+    if m_closing then
+        Exit;
     m_lock.Acquire;
     try
-        if (not m_sessions.TryGetValue(task.session_id, session)) or
-            (not m_active_sessions.ContainsKey(task.session_id)) or
-            (session.instance_id <> task.session_instance_id) or
-            (not session.apply_one_key_rerank(task, chosen, new_generation)) then
+        Inc(m_reranks_answered);
+        session := m_lookup(task.session_id, task.session_instance_id);
+        // An answer for candidates that are no longer shown: the refresh that
+        // replaced them asked again.
+        if (session = nil) or
+            (session.candidate_generation <> task.candidate_generation) then
         begin
             Exit;
         end;
-        session.apply_candidate_content_only(new_generation);
+        if (chosen <> task.request.incumbent) and
+            session.apply_one_key_rerank(task, chosen, new_generation) then
+        begin
+            session.apply_candidate_content_only(new_generation);
+        end;
+        // The continuation behind the rerank, whatever it chose: its answer
+        // is weighed against the completion now shown.
+        queue_continuation(session);
     finally
         m_lock.Release;
     end;
 end;
 
-procedure TncEngineHost.handle_long_neural_completion(
+procedure TncTabSettler.handle_continuation(
     const task: TncLocalCompletionTask;
     const completion_result: TncLongNeuralCompletionResult);
 var
     session: TncHostSession;
     new_generation: UInt64;
 begin
+    if m_closing then
+        Exit;
     m_lock.Acquire;
     try
-        if (not m_sessions.TryGetValue(task.session_id, session)) or
-            (not m_active_sessions.ContainsKey(task.session_id)) or
-            (session.instance_id <> task.session_instance_id) or
+        Inc(m_continuations_answered);
+        session := m_lookup(task.session_id, task.session_instance_id);
+        if (session = nil) or
             (not session.apply_long_neural_completion(task,
             completion_result, new_generation)) then
         begin
@@ -1695,19 +1811,18 @@ begin
     m_last_user_dict_checkpoint_activity_tick := 0;
     m_next_session_instance_id := 0;
     m_long_local_repair := TncLmRepairHost.Create(ExtractFileDir(ParamStr(0)), True);
-    m_local_completion_host := TncLocalCompletionHost.create(
-        procedure(const task: TncLocalCompletionTask;
-            const completion_result: TncLongNeuralCompletionResult)
+    m_tab_settler := TncTabSettler.create(m_lock,
+        function(const session_id: string; const instance_id: UInt64): TncHostSession
         begin
-            handle_long_neural_completion(task, completion_result);
+            if (not m_sessions.TryGetValue(session_id, Result)) or
+                (not m_active_sessions.ContainsKey(session_id)) or
+                (Result.instance_id <> instance_id) then
+            begin
+                Result := nil;
+            end;
         end);
     m_char_lm_host := TncCharLmHost.Create(ExtractFileDir(ParamStr(0)), True);
     m_char_lm := m_char_lm_host;
-    m_one_key_rerank_host := TncOneKeyRerankHost.create(
-        procedure(const task: TncOneKeyRerankTask; const chosen: Integer)
-        begin
-            handle_one_key_rerank(task, chosen);
-        end);
     with TncConfigManager.create(m_config_path) do
     try
         m_config := load_engine_config;
@@ -1745,16 +1860,7 @@ begin
         end;
     end;
     FreeAndNil(m_mode_hint_window);
-    if m_local_completion_host <> nil then
-    begin
-        m_local_completion_host.Free;
-        m_local_completion_host := nil;
-    end;
-    if m_one_key_rerank_host <> nil then
-    begin
-        m_one_key_rerank_host.Free;
-        m_one_key_rerank_host := nil;
-    end;
+    FreeAndNil(m_tab_settler);
     if m_standby_session <> nil then
     begin
         m_standby_session.Free;
@@ -1932,10 +2038,8 @@ begin
     view := m_char_lm_host.background_view;
     if m_config.dictionary_variant = dv_traditional then
         view := nc_traditional_char_lm(view);
-    if m_local_completion_host <> nil then
-        m_local_completion_host.set_char_lm(view);
-    if m_one_key_rerank_host <> nil then
-        m_one_key_rerank_host.set_char_lm(view);
+    if m_tab_settler <> nil then
+        m_tab_settler.set_char_lm(view);
 end;
 
 procedure TncEngineHost.sync_session_config_locked(const session: TncHostSession);

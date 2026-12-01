@@ -164,17 +164,121 @@ const
       least this. Chosen by real runs on the 7,996-sentence fiction Tab dev set
       (after 5-fold CV over thresholds from 0.008 to 0.03 above the precision
       floor) for saved keys and whole-sentence hits as well as local hits, and
-      among equal outcomes the fewest prompts. }
+      among equal outcomes the fewest prompts. Typed key by key (615 held-out
+      sentences, with the text before each and with nothing before it), a
+      higher floor took keys for hints right more often (0.10: 20.57% ->
+      20.51% and 13.98% -> 13.87% of the keys saved; 2026-11-29, undone the
+      next day: a hint the user does not take costs nothing unless it takes a
+      right one's place), and 0.015 changed no key, adding 9 and 20 hints,
+      none of them right (section 27 of tools/MODEL_CONSOLIDATION_EXECUTION.md). }
     c_char_lm_tab_min_probability = 0.03;
     { The shown continuation is followed by the LM's greedy continuation while
       each character has at least this probability (after an LM next
       character, after a dictionary word), up to this many characters, so that
-      a word is not cut after its first character. Chosen on the Tab dev set as
-      the most saved characters while the hits lost stay within half of what
-      the LM-only continuation gained there over v1.31.0. }
+      a word is not cut after its first character. First chosen on the Tab
+      dev set by saved characters and hits lost; chosen again by the keys a
+      typist saves, typed key by key (out/tab_next_20261128, sections 27.15
+      and 27.16 of tools/MODEL_CONSOLIDATION_EXECUTION.md). After an LM next
+      character 0.5 saved 7 keys more than 0.7 on the three tuning sets (the
+      tuning sentences with their text and typed alone, official short
+      words), less than the 20 taken for a tie, with 10 hints right fewer: a
+      right hint made into a longer one that is wrong as a whole. So 0.7 (the
+      reviews of 2026-12-01: with 0.6 after a character of the model's as
+      well, 13,442 keys and 4,936 hints right, against 13,902 and 4,556). 0.6
+      after a word (with 0.5 before it) saved 8 more and 9 fewer than 0.85,
+      with 22 hints right fewer. }
     c_char_lm_tab_extend_lm_next_probability = 0.7;
     c_char_lm_tab_extend_word_probability = 0.85;
     c_char_lm_tab_extend_max_chars = 3;
+    { A syllable still being typed (nc_char_lm_choose_partial): the character
+      is shown when its share among the characters the typed letters can
+      begin is at least this, and what follows it while each character has
+      at least the second probability. The next character after a short
+      input (nc_char_lm_next_char) takes the same two. Chosen by the keys a
+      typist saves, typed key by key: 615 held-out sentences with the text
+      before each, the same typed alone, 1,500 official short words typed
+      after the first characters of their clause (out/tab_next_20261128,
+      section 27 of tools/MODEL_CONSOLIDATION_EXECUTION.md). A hint the
+      typist does not take costs nothing unless it takes a right one's place
+      (the user, 2026-11-30), so the share went down while keys were saved:
+      0.25, 0.15, 0.10 and 0.05 saved 4,086 / 2,774 / 6,420, 4,153 / 2,855 /
+      6,528, 4,150 / 2,873 / 6,538 and 4,155 / 2,879 / 6,541 keys of the
+      three sets (from 0.15 on beside c_char_lm_dictionary_yield_probability
+      at 0.35), with as many hints right or more; of the hints 0.05 adds to
+      0.10 one in seventy is right. What follows the character: 0.5 and 0.4
+      saved 106 / 44 / 43 and 193 / 90 / 87 keys more than 0.6, and 0.3 16 /
+      32 / 99 fewer than 0.4 (a right character made into a longer hint that
+      is wrong). Chosen again on the code of the reviews of 2026-12-01: 0.6
+      saved 454 and 460 keys fewer on the three sets (with 0.5 and 0.7 after
+      an LM next character), with 378 and 380 hints right more. }
+    c_char_lm_partial_min_probability = 0.05;
+    c_char_lm_partial_extend_probability = 0.4;
+    { Where the typed letters are a syllable themselves (ya, which yang
+      begins), the character of a longer syllable needs this share, with
+      text before the input or without: the decoded text of the typed
+      syllable is the other reading of the keys, and its answer takes the
+      place of a character not shown. Typed key by key, the sentences typed
+      alone and the short words: 0.5 and 0.35 saved 28 / -7 and 40 / 4 keys
+      more than 0.7, and 0.25 3 / 33 fewer than 0.35. The official cut
+      benchmark cuts at true syllable ends only, where such a character is
+      always a miss: of the 1,013 hits of its first 4,000 cases 35 are lost
+      at 0.35, 26 at 0.5, 14 at 0.6 and 8 at 0.7 (out/tab_next_20261128,
+      end_cost.py).
+      Until 2026-12-01 the share the model gives the typed syllable's own
+      characters among all the characters the letters begin (the typed
+      share, still reported with the answer) said more: with
+      c_char_lm_judging_context characters of text before the input the
+      longer syllable's character took the share of a syllable being typed,
+      and a short input's next character was shown only where the typed
+      share times its probability reached 0.15 (0.15 had saved 12 / 7 / -3
+      keys more than 0.30 on the sentences with their text, alone and the
+      short words, and 0 10 / -10 / -19 more than 0.15). Once the typed
+      reading answered where a longer syllable's character saves one letter
+      (the local completion host), 0 saved 26 / 6 / 3 keys more than 0.15,
+      and the share with the text taken out as well 31 / 6 / 13. A long
+      input's decoded text was continued whatever the typed share: a floor
+      of 0.30 there had cost the tuning sentences 7 keys and 4 right hints
+      for 143 hints fewer. }
+    c_char_lm_partial_syllable_min_probability = 0.35;
+    { The characters of text before the input from which the model's own
+      character is trusted sooner: a completion of the dictionary's gives
+      way to it at c_char_lm_dictionary_yield_probability instead of
+      c_char_lm_dictionary_plain_yield_probability, and inside a syllable it
+      takes c_char_lm_partial_min_probability instead of
+      c_char_lm_partial_plain_min_probability. }
+    c_char_lm_judging_context = 32;
+    { The share the model's own characters need (a syllable being typed, the
+      next character after a short input) where fewer than
+      c_char_lm_judging_context characters stand before the input: the same
+      as with them. A higher one was measured and left out (2026-11-29: 0.45
+      against 0.35 gave official short words typed after a few characters
+      more hints right at the same keys, and took 129 keys from 615
+      sentences begun with nothing before them); nothing tells the engine a
+      word from the start of a sentence. }
+    c_char_lm_partial_plain_min_probability = 0.05;
+    { A completion of the dictionary's gives way to the model's own character
+      (a syllable being typed, the next character after a short input) only
+      where the model gives that character at least the yield:
+      c_char_lm_dictionary_yield_probability with c_char_lm_judging_context
+      characters of text before the input,
+      c_char_lm_dictionary_plain_yield_probability without. Below it the
+      character is shown where the Tab area has nothing else. At the share
+      itself the model's unsure characters took the place of right
+      completions (official short words at share 0.20: 27 right completions
+      replaced by wrong characters, 4 the other way). With the text the
+      model reads what the dictionary does not and is right more often;
+      after a few characters the dictionary's words are. Typed key by key at
+      share 0.05, keys saved: the tuning sentences with their text 4,160 /
+      4,169 / 4,155 / 4,135 / 4,118 / 4,087 at 0.05 / 0.15 / 0.35 / 0.50 /
+      0.70 / 0.90; the official short words and the same sentences typed
+      alone 9,420 / 9,533 / 9,588 / 9,598 / 9,583 at 0.35 / 0.50 / 0.70 /
+      0.90 / 0.99 (the short words gaining, the sentences alone losing 20
+      from 0.35 to 0.90). }
+    c_char_lm_dictionary_plain_yield_probability = 0.9;
+    c_char_lm_dictionary_yield_probability = 0.15;
+    { The characters asked about a call of the query interface, and in all. }
+    c_char_lm_partial_query_chars = 64;
+    c_char_lm_partial_max_chars = 128;
     { One-key completion rerank: the dictionary pool, then the rerank-only
       extras (lookup_one_key_completion_extras) up to this many, plus the
       incumbent choice. Twelve pool entries were the limit until the extras:
@@ -284,6 +388,48 @@ function nc_char_lm_choose_continuation(const model: IncCharLm; const context: s
   continue). }
 function nc_char_lm_extend_continuation(const model: IncCharLm; const context,
     text: string; const min_probability: Double): string;
+
+{ A syllable still being typed after base (the reading of the syllables
+  before it; '' at the start of the input, which then needs a context): among
+  chars, the characters whose reading begins with the typed letters, the one
+  the model rates highest as the next character, and its share of what the
+  model gives them all (how sure the choice is, the letters given). Returns
+  False when the model cannot be asked. }
+function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: string;
+    const chars: TArray<string>; out best: Integer; out probability: Double): Boolean; overload;
+{ The same, and typed_share: the share of the characters whose syllable (one
+  entry of syllables a character) is the typed letters themselves, for the
+  trace. }
+function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: string;
+    const chars, syllables: TArray<string>; const letters: string; out best: Integer;
+    out probability, typed_share: Double): Boolean; overload;
+
+{ The model's most probable next character after text and its probability.
+  The row of a text the handle has scored costs no run. False when the model
+  cannot be asked. }
+function nc_char_lm_next_char(const model: IncCharLm; const context, text: string;
+    out next_char: string; out probability: Double): Boolean;
+
+{ Development only: the thresholds of the Tab area's hints, read once from
+  CASSOTIS_TAB_PARTIAL (minimum share, extension probability, minimum share
+  where the letters are a syllable, the minimum share without text before
+  the input, the Tab tree's least confidence, a value no longer read (the
+  least product of the typed syllable's share and a short input's next
+  character until 2026-12-01), the least confidence of the model's own
+  character for a completion of the dictionary's to give way to it with
+  text before the input, the probabilities that extend a long input's
+  continuation after an LM next character and after a dictionary word, the
+  least confidence for a completion of the dictionary's to give way without
+  text before the input; without the tenth value the seventh sets both). }
+function nc_char_lm_partial_min_probability: Double;
+function nc_char_lm_partial_extend_probability: Double;
+function nc_char_lm_partial_syllable_min_probability: Double;
+function nc_char_lm_partial_plain_min_probability: Double;
+function nc_char_lm_tab_min_probability: Double;
+function nc_char_lm_dictionary_yield_probability: Double;
+function nc_char_lm_dictionary_plain_yield_probability: Double;
+function nc_char_lm_tab_extend_lm_next_probability: Double;
+function nc_char_lm_tab_extend_word_probability: Double;
 
 { Chooses the one-key completion with a gradient-boosted ranker over
   log P(text | context), dictionary evidence, length and each candidate's
@@ -746,17 +892,276 @@ begin
     Result := True;
 end;
 
+var
+    g_partial_thresholds_read: Boolean;
+    g_partial_min_probability: Double = c_char_lm_partial_min_probability;
+    g_partial_extend_probability: Double = c_char_lm_partial_extend_probability;
+    g_partial_syllable_min_probability: Double = c_char_lm_partial_syllable_min_probability;
+    g_partial_plain_min_probability: Double = c_char_lm_partial_plain_min_probability;
+    g_tab_min_probability: Double = c_char_lm_tab_min_probability;
+    g_dictionary_yield_probability: Double = c_char_lm_dictionary_yield_probability;
+    g_dictionary_plain_yield_probability: Double = c_char_lm_dictionary_plain_yield_probability;
+    g_tab_extend_lm_next_probability: Double = c_char_lm_tab_extend_lm_next_probability;
+    g_tab_extend_word_probability: Double = c_char_lm_tab_extend_word_probability;
+
+procedure read_partial_thresholds;
+var
+    parts: TArray<string>;
+begin
+    if g_partial_thresholds_read then
+        Exit;
+    g_partial_thresholds_read := True;
+    parts := GetEnvironmentVariable('CASSOTIS_TAB_PARTIAL').Split([',']);
+    if Length(parts) > 0 then
+        g_partial_min_probability := StrToFloatDef(Trim(parts[0]),
+            c_char_lm_partial_min_probability, TFormatSettings.Invariant);
+    if Length(parts) > 1 then
+        g_partial_extend_probability := StrToFloatDef(Trim(parts[1]),
+            c_char_lm_partial_extend_probability, TFormatSettings.Invariant);
+    if Length(parts) > 2 then
+        g_partial_syllable_min_probability := StrToFloatDef(Trim(parts[2]),
+            c_char_lm_partial_syllable_min_probability, TFormatSettings.Invariant);
+    if Length(parts) > 3 then
+        g_partial_plain_min_probability := StrToFloatDef(Trim(parts[3]),
+            c_char_lm_partial_plain_min_probability, TFormatSettings.Invariant);
+    if Length(parts) > 4 then
+        g_tab_min_probability := StrToFloatDef(Trim(parts[4]),
+            c_char_lm_tab_min_probability, TFormatSettings.Invariant);
+    // The sixth value is no longer read.
+    if Length(parts) > 6 then
+    begin
+        g_dictionary_yield_probability := StrToFloatDef(Trim(parts[6]),
+            c_char_lm_dictionary_yield_probability, TFormatSettings.Invariant);
+        // Without a tenth value the seventh sets both yields.
+        g_dictionary_plain_yield_probability := g_dictionary_yield_probability;
+    end;
+    if Length(parts) > 7 then
+        g_tab_extend_lm_next_probability := StrToFloatDef(Trim(parts[7]),
+            c_char_lm_tab_extend_lm_next_probability, TFormatSettings.Invariant);
+    if Length(parts) > 8 then
+        g_tab_extend_word_probability := StrToFloatDef(Trim(parts[8]),
+            c_char_lm_tab_extend_word_probability, TFormatSettings.Invariant);
+    if Length(parts) > 9 then
+        g_dictionary_plain_yield_probability := StrToFloatDef(Trim(parts[9]),
+            c_char_lm_dictionary_plain_yield_probability, TFormatSettings.Invariant);
+end;
+
+function nc_char_lm_tab_extend_lm_next_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_tab_extend_lm_next_probability;
+end;
+
+function nc_char_lm_tab_extend_word_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_tab_extend_word_probability;
+end;
+
+function nc_char_lm_dictionary_yield_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_dictionary_yield_probability;
+end;
+
+function nc_char_lm_dictionary_plain_yield_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_dictionary_plain_yield_probability;
+end;
+
+function nc_char_lm_partial_plain_min_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_partial_plain_min_probability;
+end;
+
+function nc_char_lm_tab_min_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_tab_min_probability;
+end;
+
+function nc_char_lm_partial_syllable_min_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_partial_syllable_min_probability;
+end;
+
+function nc_char_lm_partial_min_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_partial_min_probability;
+end;
+
+function nc_char_lm_partial_extend_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_partial_extend_probability;
+end;
+
+function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: string;
+    const chars: TArray<string>; out best: Integer; out probability: Double): Boolean;
+var
+    typed_share: Double;
+begin
+    Result := nc_char_lm_choose_partial(model, context, base, chars, nil, '', best,
+        probability, typed_share);
+end;
+
+function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: string;
+    const chars, syllables: TArray<string>; const letters: string; out best: Integer;
+    out probability, typed_share: Double): Boolean;
+var
+    query_model: IncCharLmQuery;
+    head, tail: string;
+    asked: TArray<string>;
+    next_texts: TArray<Integer>;
+    logp, query_logp: TArray<Single>;
+    total, typed, best_lp, value: Double;
+    count, first, size, idx, tail_length: Integer;
+begin
+    Result := False;
+    best := -1;
+    probability := 0.0;
+    typed_share := 0.0;
+    typed := 0.0;
+    if (model = nil) or (not model.char_lm_ready) or (Length(chars) = 0) or
+        (not Supports(model, IncCharLmQuery, query_model)) then
+        Exit;
+    // The characters follow the base; without one, the context's last
+    // character stands for the text they follow.
+    head := context;
+    tail := base;
+    if tail = '' then
+    begin
+        if head = '' then
+            Exit;
+        tail_length := 1;
+        if (Length(head) >= 2) and (Ord(head[Length(head)]) >= $DC00) and
+            (Ord(head[Length(head)]) <= $DFFF) then
+            tail_length := 2;
+        tail := Copy(head, Length(head) - tail_length + 1, tail_length);
+        head := Copy(head, 1, Length(head) - tail_length);
+    end;
+    count := Min(Length(chars), c_char_lm_partial_max_chars);
+    SetLength(next_texts, 1);
+    next_texts[0] := 0;
+    total := 0.0;
+    best_lp := -MaxDouble;
+    first := 0;
+    while first < count do
+    begin
+        size := Min(c_char_lm_partial_query_chars, count - first);
+        asked := Copy(chars, first, size);
+        // The second call finds the text's row kept by the first.
+        if (query_model.score_texts_query(head, [tail], 1,
+            2 + nc_char_lm_code_point_count(head) + nc_char_lm_code_point_count(tail),
+            next_texts, asked, size, logp, query_logp) < 1) or (Length(query_logp) <> size) then
+            Exit;
+        for idx := 0 to size - 1 do
+        begin
+            value := query_logp[idx];
+            if value <= c_char_lm_no_logp / 2 then
+                Continue;
+            total := total + Exp(value);
+            if (first + idx < Length(syllables)) and (syllables[first + idx] = letters) then
+                typed := typed + Exp(value);
+            if value > best_lp then
+            begin
+                best_lp := value;
+                best := first + idx;
+            end;
+        end;
+        Inc(first, size);
+    end;
+    if (best < 0) or (total <= 0.0) then
+        Exit;
+    probability := Exp(best_lp) / total;
+    typed_share := typed / total;
+    if Assigned(nc_char_lm_tab_trace) then
+    begin
+        // partial, base, character, its syllable, the letters, log probability,
+        // share, share of the typed syllable's characters.
+        head := '';
+        if best < Length(syllables) then
+            head := syllables[best];
+        nc_char_lm_tab_trace('partial' + #9 + base + #9 + chars[best] + #9 + head + #9 +
+            letters + #9 + FloatToStr(best_lp, TFormatSettings.Invariant) + #9 +
+            FloatToStr(probability, TFormatSettings.Invariant) + #9 +
+            FloatToStr(typed_share, TFormatSettings.Invariant));
+    end;
+    Result := True;
+end;
+
+function nc_char_lm_next_char(const model: IncCharLm; const context, text: string;
+    out next_char: string; out probability: Double): Boolean;
+var
+    next_model: IncCharLmNext;
+    next_texts: TArray<Integer>;
+    logp, next_logp: TArray<Single>;
+    next_chars: TArray<string>;
+begin
+    Result := False;
+    next_char := '';
+    probability := 0.0;
+    if (model = nil) or (text = '') or (not model.char_lm_ready) or
+        (not Supports(model, IncCharLmNext, next_model)) then
+        Exit;
+    SetLength(next_texts, 1);
+    next_texts[0] := 0;
+    if (next_model.score_texts_next(context, [text], 1,
+        2 + nc_char_lm_code_point_count(context) + nc_char_lm_code_point_count(text),
+        next_texts, 1, logp, next_chars, next_logp) < 1) or (Length(next_chars) < 1) or
+        (Length(next_logp) < 1) or (next_chars[0] = '') then
+        Exit;
+    next_char := next_chars[0];
+    probability := Exp(next_logp[0]);
+    if Assigned(nc_char_lm_tab_trace) then
+        nc_char_lm_tab_trace('next' + #9 + text + #9 + next_char + #9 +
+            FloatToStr(probability, TFormatSettings.Invariant));
+    Result := True;
+end;
+
 function nc_char_lm_extend_continuation(const model: IncCharLm; const context,
     text: string; const min_probability: Double): string;
 var
     continuer: IncCharLmContinue;
-    chars: TArray<string>;
-    logp: TArray<Single>;
+    next_model: IncCharLmNext;
+    chars, next_chars: TArray<string>;
+    logp, next_logp: TArray<Single>;
+    next_texts: TArray<Integer>;
+    current: string;
     produced, idx: Integer;
 begin
     Result := '';
-    if (model = nil) or (text = '') or (not model.char_lm_ready) or
-        (not Supports(model, IncCharLmContinue, continuer)) then
+    if (model = nil) or (text = '') or (not model.char_lm_ready) then
+        Exit;
+    // The most probable next character of a text the handle has scored needs
+    // no run of its own (the memo keeps the row), and each character more runs
+    // one token. The greedy continuation of the native interface runs the
+    // context and the text again from the start: 38 ms after 128 characters
+    // of context, on every hint. Both read the same row, so the characters
+    // are the same.
+    if Supports(model, IncCharLmNext, next_model) then
+    begin
+        SetLength(next_texts, 1);
+        next_texts[0] := 0;
+        current := text;
+        for idx := 1 to c_char_lm_tab_extend_max_chars do
+        begin
+            if (next_model.score_texts_next(context, [current], 1,
+                2 + nc_char_lm_code_point_count(context) + nc_char_lm_code_point_count(current),
+                next_texts, 1, logp, next_chars, next_logp) < 1) or (Length(next_chars) < 1) or
+                (Length(next_logp) < 1) or (next_chars[0] = '') or
+                (Exp(next_logp[0]) < min_probability) then
+                Break;
+            Result := Result + next_chars[0];
+            current := current + next_chars[0];
+        end;
+        Exit;
+    end;
+    if not Supports(model, IncCharLmContinue, continuer) then
         Exit;
     produced := continuer.continue_text(context, text, c_char_lm_tab_extend_max_chars,
         chars, logp);

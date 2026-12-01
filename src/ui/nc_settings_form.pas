@@ -250,6 +250,7 @@ type
         m_chk_full_width_mode: TncModernCheckBox;
         m_chk_auto_english: TncModernCheckBox;
         m_chk_wubi_context_order: TncModernCheckBox;
+        m_chk_tab_memory: TncModernCheckBox;
         m_chk_show_status_widget: TncModernCheckBox;
         m_chk_input_mode_hint: TncModernCheckBox;
         m_track_status_widget_transparency: TTrackBar;
@@ -645,7 +646,11 @@ resourcestring
     SKeyPairSemicolonQuoteNote = '单引号不再分隔音节；微软、搜狗、紫光双拼中，声母后的分号仍是韵母 ing。';
     SGroupOneKeyCompletion = '一键补全';
     SLabelOneKeyCompletionKey = '触发按键';
-    SOneKeyCompletionHint = '输入至少两个完整音节，并存在可继续补全的精确词库词时生效。';
+    SOneKeyCompletionHint = '输入时候选窗的补全区给出补全和续写提示，按触发键整条上屏；' +
+        '按住 Shift 再按触发键，只上屏提示里的第一个词。';
+    SCheckTabMemory = '记住打过的话';
+    STabMemoryHint = '打过两次的片段记入用户词库；同样的前文后面三次都接同一个字，' +
+        '以后打到这里就提示它。只打过一次的内容不写入磁盘；清空用户词库时一并清除。';
     SLabelSecondThirdCandidateKeys = '二三候选';
     SLabelSecondCandidate = '第二个';
     SLabelThirdCandidate = '第三个';
@@ -2497,6 +2502,7 @@ begin
     update_check_box_metrics(m_chk_full_width_mode);
     update_check_box_metrics(m_chk_auto_english);
     update_check_box_metrics(m_chk_wubi_context_order);
+    update_check_box_metrics(m_chk_tab_memory);
     update_check_box_metrics(m_chk_decimal_period_after_digit);
     update_check_box_metrics(m_chk_fuzzy_pinyin_enabled);
     for fuzzy_rule := Low(TncFuzzyPinyinRule) to
@@ -3415,6 +3421,17 @@ begin
     populate_one_key_completion_key_combo;
     m_combo_one_key_completion_key.ItemIndex := Ord(ock_tab);
     m_combo_one_key_completion_key.OnChange := one_key_completion_key_changed;
+    // Beside the list, as the other options that go with one are: the page
+    // does not grow.
+    m_chk_tab_memory := create_check_box(Self, completion_group, top, SCheckTabMemory, mark_dirty);
+    m_chk_tab_memory.Name := 'TabMemory';
+    m_chk_tab_memory.Hint := STabMemoryHint;
+    m_chk_tab_memory.ShowHint := True;
+    m_chk_tab_memory.Left := m_combo_one_key_completion_key.Left +
+        m_combo_one_key_completion_key.Width + scale_ui(18);
+    m_chk_tab_memory.Width := completion_group.ClientWidth -
+        m_chk_tab_memory.Left - scale_ui(c_label_left);
+    m_chk_tab_memory.Anchors := [akLeft, akTop, akRight];
     hint := create_hint_label(Self, completion_group, SOneKeyCompletionHint, scale_ui(c_control_left),
         top + scale_ui(c_row_height), completion_group.ClientWidth - scale_ui(c_control_left + c_label_left));
     hint.Anchors := [akLeft, akTop, akRight];
@@ -4971,6 +4988,7 @@ begin
     begin
         set_one_key_completion_key_combo(
             default_engine_config.one_key_completion_key);
+        m_chk_tab_memory.Checked := default_engine_config.tab_memory;
         set_candidate_page_key_scheme_combo(
             default_engine_config.candidate_page_key_scheme);
         set_second_third_candidate_keys_combo(
@@ -5607,6 +5625,8 @@ begin
     load_shortcut_controls(m_engine_config.shortcuts);
     set_one_key_completion_key_combo(
         m_engine_config.one_key_completion_key);
+    if m_chk_tab_memory <> nil then
+        m_chk_tab_memory.Checked := m_engine_config.tab_memory;
     set_candidate_page_key_scheme_combo(
         m_engine_config.candidate_page_key_scheme);
     set_second_third_candidate_keys_combo(
@@ -5758,6 +5778,7 @@ begin
     next_config.full_width_mode := m_chk_full_width_mode.Checked;
     next_config.auto_english := m_chk_auto_english.Checked;
     next_config.wubi_context_order := m_chk_wubi_context_order.Checked;
+    next_config.tab_memory := m_chk_tab_memory.Checked;
     next_config.input_mode_hint := m_chk_input_mode_hint.Checked;
     next_config.punctuation_full_width := m_combo_punctuation_mode.ItemIndex <> 1;
     next_config.decimal_period_after_digit := m_chk_decimal_period_after_digit.Checked;

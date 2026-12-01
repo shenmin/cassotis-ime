@@ -85,7 +85,13 @@ type
         okcs_wubi,
         // An address being typed completed with a common mail domain or host
         // suffix (nc_address_input). Appended last.
-        okcs_address
+        okcs_address,
+        // What the user typed before goes on from the text typed
+        // (nc_typed_memory). Appended last.
+        okcs_typed_memory,
+        // A syllable still being typed: the character the language model
+        // takes its letters for, and what follows it. Appended last.
+        okcs_syllable_completion
     );
 
     TncOneKeyCompletion = record
@@ -307,6 +313,11 @@ type
         // In that scheme, a code's entries are ordered by the text before the
         // input; off keeps the table's order.
         wubi_context_order: Boolean;
+        // The Tab area continues with what the user typed before: what was
+        // typed twice is kept and counted in the user dictionary, what went
+        // on the same way three times is offered (nc_typed_memory). Off,
+        // nothing is kept and nothing kept is used.
+        tab_memory: Boolean;
     end;
 
 implementation

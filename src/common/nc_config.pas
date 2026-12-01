@@ -943,6 +943,7 @@ begin
     Result.shortcuts := nc_default_shortcut_config;
     Result.wubi_mixed := False;
     Result.wubi_context_order := True;
+    Result.tab_memory := True;
 end;
 
 constructor TncConfigManager.create(const config_path: string;
@@ -1224,6 +1225,7 @@ begin
         Result.wubi_mixed := safe_ini_read_bool(ini, 'engine', 'wubi_mixed', False);
         Result.wubi_context_order := safe_ini_read_bool(ini, 'engine',
             'wubi_context_order', True);
+        Result.tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
         nc_normalize_wubi_mixed_config(Result);
         shortcut_values_valid := True;
         Result.shortcuts := nc_default_shortcut_config;
@@ -1421,6 +1423,7 @@ begin
         ini.WriteString('dictionary', 'variant', variant_to_text(config.dictionary_variant));
         ini.WriteBool('engine', 'wubi_mixed', config.wubi_mixed);
         ini.WriteBool('engine', 'wubi_context_order', config.wubi_context_order);
+        ini.WriteBool('engine', 'tab_memory', config.tab_memory);
         ini.WriteString('shortcuts', 'input_mode_toggle',
             nc_shortcut_to_text(shortcut_config.input_mode_toggle));
         ini.WriteString('shortcuts', 'punctuation_toggle',
@@ -1459,6 +1462,7 @@ var
     pinyin_input_scheme: TncPinyinInputScheme;
     wubi_mixed: Boolean;
     wubi_context_order: Boolean;
+    tab_memory: Boolean;
 begin
     if (m_config_path = '') or (not m_config_mutex_owned) then
     begin
@@ -1480,12 +1484,14 @@ begin
             safe_ini_read_string(ini, 'engine', 'pinyin_scheme', 'full-pinyin'));
         wubi_mixed := safe_ini_read_bool(ini, 'engine', 'wubi_mixed', False);
         wubi_context_order := safe_ini_read_bool(ini, 'engine', 'wubi_context_order', True);
+        tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
         ini.EraseSection('engine');
         ini.WriteInteger('engine', 'input_mode', Ord(input_mode));
         ini.WriteString('engine', 'pinyin_scheme',
             pinyin_input_scheme_to_text(pinyin_input_scheme));
         ini.WriteBool('engine', 'wubi_mixed', wubi_mixed);
         ini.WriteBool('engine', 'wubi_context_order', wubi_context_order);
+        ini.WriteBool('engine', 'tab_memory', tab_memory);
         ini.WriteBool('engine', 'full_width_mode', full_width_mode);
         ini.WriteBool('engine', 'punctuation_full_width', punctuation_full_width);
         ini.WriteBool('engine', 'decimal_period_after_digit', decimal_period_after_digit);
