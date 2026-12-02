@@ -716,6 +716,11 @@ type
         // The partials append_split_syllable_partials put behind a syllable's
         // characters (text #1 rest).
         m_split_syllable_partials: TDictionary<string, Boolean>;
+        // The common word a syllable's letters spell as two syllables
+        // (append_split_syllable_word: 你按 for nian), at most one, and the
+        // syllable it was found for.
+        m_split_syllable_word: TncCandidateList;
+        m_split_syllable_word_key: string;
         m_one_key_completion: TncOneKeyCompletion;
         m_tab_projection_shown: TncOneKeyCompletion;
         m_tab_projection_query, m_tab_projection_document: string;
@@ -1067,6 +1072,7 @@ type
         function is_single_full_syllable_composition: Boolean;
         procedure append_whole_key_readings;
         procedure append_split_syllable_partials;
+        procedure append_split_syllable_word;
         function take_split_syllable_partials: TncCandidateList;
         procedure restore_split_syllable_partials(const partials: TncCandidateList);
         function is_fuzzy_pinyin_active: Boolean; inline;
@@ -1095,6 +1101,8 @@ type
             var source_indices: TArray<Integer>; const page_size: Integer);
         procedure convert_page_to_traditional(var candidates: TncCandidateList;
             var source_indices: TArray<Integer>);
+        function page_candidate_key(const candidate: TncCandidate;
+            const normalized_tail: string): string;
         function get_candidate_page_snapshot_raw(const page_index: Integer): TncCandidateList;
         function get_one_key_completion_raw: TncOneKeyCompletion;
         function get_display_text_raw: string;
@@ -6270,6 +6278,109 @@ begin
     end;
 end;
 
+// A syllable typed whole whose letters also spell a word of two syllables, the
+// second beginning with a vowel (ni'an 你按, xi'an 西安, qi'e 企鹅: words the
+// dictionary keeps under their apostrophe key, never under the syllable's),
+// shows the most common such word in the last place of its first page, behind
+// the syllable's characters (keep_visible_split_syllable_word in
+// get_candidates; the user, 2026-12-02: "能否让“你按”也出现，但是排名靠后（但保留在
+// 第一页）？"). Only a word the general text or conversation writes about 100
+// times or more: 骥骜 of jiao and 凄暗 of qian stay off the page. Each of its
+// characters has to read its syllable: the strict lookup of ji'a also returns
+// 吉安 (ji'an), which is no reading of "jia".
+procedure TncEngine.append_split_syllable_word;
+const
+    // 100 * log10(1 + occurrences) in the word or conversation frequencies.
+    c_split_syllable_word_frequency = 200;
+var
+    key, head, tail, text: string;
+    split, idx, frequency, best_frequency: Integer;
+    words: TncCandidateList;
+    units: TArray<string>;
+    best: TncCandidate;
+    found: Boolean;
+
+    function has_vowel(const value: string): Boolean;
+    var
+        k: Integer;
+    begin
+        for k := 1 to Length(value) do
+            if CharInSet(value[k], ['a', 'e', 'i', 'o', 'u', 'v']) then
+                Exit(True);
+        Result := False;
+    end;
+
+    function reads(const text_unit, syllable: string): Boolean;
+    var
+        reading: string;
+    begin
+        for reading in m_dictionary.get_single_char_readings(text_unit) do
+            if SameText(Trim(reading), syllable) then
+                Exit(True);
+        Result := False;
+    end;
+begin
+    SetLength(m_split_syllable_word, 0);
+    m_split_syllable_word_key := '';
+    if (not is_single_full_syllable_composition) or (m_dictionary = nil) or
+        (m_confirmed_text <> '') then
+    begin
+        Exit;
+    end;
+    key := LowerCase(m_composition_text);
+    found := False;
+    best_frequency := 0;
+    best := Default(TncCandidate);
+    for split := 1 to Length(key) - 1 do
+    begin
+        head := Copy(key, 1, split);
+        tail := Copy(key, split + 1, MaxInt);
+        // Such a word is kept under its apostrophe key (the second syllable
+        // begins with a vowel), which the strict lookup reads as typed.
+        if (not CharInSet(tail[1], ['a', 'e', 'o'])) or (not has_vowel(head)) or
+            (not nc_is_canonical_pinyin_syllable(head)) or
+            (not nc_is_canonical_pinyin_syllable(tail)) then
+        begin
+            Continue;
+        end;
+        if not m_dictionary.lookup(head + '''' + tail, words) then
+        begin
+            Continue;
+        end;
+        for idx := 0 to High(words) do
+        begin
+            text := Trim(words[idx].text);
+            if Trim(words[idx].comment) <> '' then
+            begin
+                Continue;
+            end;
+            units := split_text_units(text);
+            if Length(units) <> 2 then
+            begin
+                Continue;
+            end;
+            frequency := Max(m_dictionary.get_word_frequency_score(text),
+                m_dictionary.get_conversation_frequency_score(text));
+            if (frequency < c_split_syllable_word_frequency) or
+                (found and ((frequency < best_frequency) or
+                ((frequency = best_frequency) and (words[idx].score <= best.score)))) or
+                (not reads(units[0], head)) or (not reads(units[1], tail)) then
+            begin
+                Continue;
+            end;
+            best := words[idx];
+            best.text := text;
+            best_frequency := frequency;
+            found := True;
+        end;
+    end;
+    if found then
+    begin
+        m_split_syllable_word := [best];
+        m_split_syllable_word_key := key;
+    end;
+end;
+
 // The single-syllable page orders and filters a syllable's own candidates
 // with the partials of a missing apostrophe in mind (xi'an: 西 + an), and it
 // took the split partials for those: 书|a went first on the page of "shua"
@@ -11030,6 +11141,7 @@ begin
     build_candidates_core;
     append_whole_key_readings;
     append_split_syllable_partials;
+    append_split_syllable_word;
     // A code that reads as pinyin where pinyin has nothing.
     if ((Length(m_wubi_additions) > 0) or (Length(m_wubi_followers) > 0)) and
         (Length(m_candidates) = 0) then
@@ -139397,13 +139509,42 @@ begin
     SetLength(source_indices, count);
 end;
 
+// A candidate's key on the pages: its text as the page shows it. The
+// traditional variant shows 昵 as 暱 (convert_page_to_traditional), and its
+// dictionary holds both, as it holds 虱 and 蝨: keyed by the dictionary's text,
+// the two stood in the frozen later pages as two candidates, and the page that
+// held both came one short, or two pages showed the same text.
+function TncEngine.page_candidate_key(const candidate: TncCandidate;
+    const normalized_tail: string): string;
+var
+    shown: TncCandidate;
+begin
+    if m_config.dictionary_variant <> dv_traditional then
+        Exit(nc_visible_candidate_key(candidate, normalized_tail));
+    shown := candidate;
+    shown.text := nc_simplified_to_traditional(candidate.text);
+    Result := nc_visible_candidate_key(shown, normalized_tail);
+end;
+
 procedure TncEngine.cache_visible_candidate_page(var candidates: TncCandidateList;
     var source_indices: TArray<Integer>; const page_size: Integer);
+var
+    pool_current: Boolean;
 begin
     if Length(candidates) <> Length(source_indices) then
         raise EArgumentException.Create('Visible candidate/source count mismatch');
     if m_config.dictionary_variant = dv_traditional then
+    begin
+        // The conversion writes what was shown back into the candidates. The
+        // frozen later pages stay current (each page is converted as it is
+        // shown): rebuilt from the candidates instead, the next page began at
+        // its index times the page size, and a page came short or a candidate
+        // came twice across it (nian, duo).
+        pool_current := long_visible_candidate_pool_cache_is_current(page_size);
         convert_page_to_traditional(candidates, source_indices);
+        if pool_current then
+            m_long_visible_candidate_pool_source_signature := get_candidate_state_signature;
+    end;
     m_visible_candidates_cache := Copy(candidates);
     m_visible_candidate_source_indices_cache := Copy(source_indices);
     m_visible_candidates_cache_composition_text := m_composition_text;
@@ -187897,7 +188038,7 @@ var
                         cdk_lm_compound;
                 end;
 
-                candidate_key_local := nc_visible_candidate_key(normalized_candidate_local,
+                candidate_key_local := page_candidate_key(normalized_candidate_local,
                     normalize_pinyin_text(
                     Trim(normalized_candidate_local.comment)));
                 if (Trim(normalized_candidate_local.text) = '') or
@@ -188078,7 +188219,7 @@ var
                     singles_local[idx_local].has_dict_weight := False;
                     singles_local[idx_local].dict_weight := 0;
                     singles_local[idx_local].display_kind := cdk_default;
-                    key_local := nc_visible_candidate_key(singles_local[idx_local],
+                    key_local := page_candidate_key(singles_local[idx_local],
                         singles_local[idx_local].comment);
                     if seen_candidates_local.ContainsKey(key_local) then
                     begin
@@ -188588,7 +188729,7 @@ var
                 pool[idx] := Result[idx];
                 sources[idx] := visible_source_indices[idx];
                 emitted_visible_texts.AddOrSetValue(
-                    nc_visible_candidate_key(pool[idx], pool[idx].comment), True);
+                    page_candidate_key(pool[idx], pool[idx].comment), True);
             end;
             for idx := 0 to High(m_candidates) do
             begin
@@ -188596,7 +188737,7 @@ var
                 if Trim(value.text) = '' then Continue;
                 if (Trim(value.comment) <> '') and
                     complete_visible_texts.ContainsKey(LowerCase(Trim(value.text))) then Continue;
-                key := nc_visible_candidate_key(value, value.comment);
+                key := page_candidate_key(value, value.comment);
                 if emitted_visible_texts.ContainsKey(key) then Continue;
                 emitted_visible_texts.Add(key, True);
                 pool[count] := value;
@@ -188669,7 +188810,7 @@ var
                     sources := Copy(visible_source_indices);
                     for idx := 0 to High(pool) do
                         emitted_visible_texts.AddOrSetValue(
-                            nc_visible_candidate_key(pool[idx], pool[idx].comment), True);
+                            page_candidate_key(pool[idx], pool[idx].comment), True);
                 end;
                 filled := Length(pool);
                 SetLength(pool, filled + Length(m_long_visible_candidate_pool_cache));
@@ -188678,7 +188819,7 @@ var
                 begin
                     value := m_long_visible_candidate_pool_cache[idx];
                     if dropped(value) then Continue;
-                    key := nc_visible_candidate_key(value, value.comment);
+                    key := page_candidate_key(value, value.comment);
                     if emitted_visible_texts.ContainsKey(key) then Continue;
                     emitted_visible_texts.Add(key, True);
                     pool[filled] := value;
@@ -188696,7 +188837,7 @@ var
             if m_page_index <> 0 then Exit;
             for idx := 0 to count - 1 do
                 emitted_visible_texts.AddOrSetValue(
-                    nc_visible_candidate_key(Result[idx], Result[idx].comment), True);
+                    page_candidate_key(Result[idx], Result[idx].comment), True);
             for idx := 0 to High(m_candidates) do
             begin
                 if Length(Result) >= visible_page_size then Break;
@@ -188704,7 +188845,7 @@ var
                 if Trim(value.text) = '' then Continue;
                 if (Trim(value.comment) <> '') and
                     complete_visible_texts.ContainsKey(LowerCase(Trim(value.text))) then Continue;
-                key := nc_visible_candidate_key(value, value.comment);
+                key := page_candidate_key(value, value.comment);
                 if emitted_visible_texts.ContainsKey(key) then Continue;
                 emitted_visible_texts.Add(key, True);
                 Result := Result + [value];
@@ -188767,6 +188908,37 @@ var
                     m_candidates[source], source, visible_page_size, 0,
                     Min(Length(Result), visible_page_size - 1));
             end;
+        end;
+
+        // The common word a syllable's letters spell as two syllables
+        // (append_split_syllable_word: 你按 for nian) takes the last place of
+        // the first page, behind the syllable's characters; the page's last
+        // character goes to the next page. The word is put into the page and
+        // into the frozen later pages, not into the candidates: a change of
+        // the candidates would leave the later pages the short pool froze
+        // stale, and the pages rebuilt from the candidates instead leave out
+        // a split character that is also one of the syllable's own (藉|e of
+        // jie, 洗|an of xian).
+        procedure keep_visible_split_syllable_word;
+        var word: TncCandidate; idx, source: Integer;
+        begin
+            if (m_page_index <> 0) or (Length(m_split_syllable_word) = 0) or
+                (m_split_syllable_word_key <> LowerCase(m_composition_text)) or
+                (m_confirmed_text <> '') or (not is_single_full_syllable_composition) then Exit;
+            word := m_split_syllable_word[0];
+            source := -1;
+            for idx := 0 to High(m_candidates) do
+                if (Trim(m_candidates[idx].comment) = '') and
+                    (Trim(m_candidates[idx].text) = word.text) then
+                begin
+                    word := m_candidates[idx];
+                    source := idx;
+                    Break;
+                end;
+            // promote_char_lm_candidate moves it there from any other place,
+            // on the page and in the frozen pool.
+            promote_char_lm_candidate(Result, visible_source_indices, word, source,
+                visible_page_size, 0, Min(Length(Result), visible_page_size - 1));
         end;
     begin
         capture_supported_transition_top_local;
@@ -188968,6 +189140,7 @@ var
                 short_context_swapped := True;
             enforce_visible_fixed_top_candidate;
             keep_visible_whole_key_readings;
+            keep_visible_split_syllable_word;
             if (Length(Result) > 0) and
                 (Trim(Result[0].comment) = '') and
                 (get_candidate_text_unit_count(Trim(Result[0].text)) =
