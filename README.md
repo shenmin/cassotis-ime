@@ -163,7 +163,7 @@ Main rebuild entry:
 - ONNX Runtime and the model reside exclusively in the external host process, never inside the in-process TSF DLL; while loading or if unavailable, ranking degrades gracefully to dictionary order.
 - Each language-model call enforces a latency budget (100 ms by default), dropping late results without blocking input.
 - Inference uses one thread per physical core (clamped between 4 and 8 threads).
-- Full-sentence batch decoding averages roughly 81 ms, whereas interactive key-by-key typing reuses cached states and responds within a few milliseconds to a few tens of milliseconds.
+- Full-sentence batch decoding averages roughly 82 ms, whereas interactive key-by-key typing reuses cached states and responds within a few milliseconds to a few tens of milliseconds.
 - Statistical tables live in local SQLite databases; compact rankers and GBDT parameters are compiled directly into deterministic native Pascal code.
 - Long-sentence and short-word pipelines remain separate so changes in one do not disturb exact-match behavior in the other.
 
@@ -174,6 +174,7 @@ Corpus: 16,300 eligible Chinese sentences from the developer's own novel [**Eleg
 
 | Version | Top1 | Top2 | Mean (ms) | P50 (ms) | P95 (ms) | Max (ms) |
 |---|---:|---:|---:|---:|---:|---:|
+| `v2.11.0` | 13879/16300 (85.15%) | 14795/16300 (90.77%) | 81.76 | 78 | 141 | 453 |
 | `v2.10.0` | 13871/16300 (85.10%) | 14790/16300 (90.74%) | 82.31 | 78 | 141 | 453 |
 | `v2.9.0` | 13869/16300 (85.09%) | 14789/16300 (90.73%) | 81.16 | 78 | 141 | 453 |
 | `v2.8.0` | 13750/16300 (84.36%) | 14695/16300 (90.15%) | 80.67 | 78 | 141 | 422 |
@@ -238,7 +239,7 @@ See [BENCHMARK.md](BENCHMARK.md) for the shared corpus source, short-word case c
 
 | Version | Top1 | Top2 | Contested Top1 | Contested Top2 | Mean (ms) | P50 (ms) | P95 (ms) | Max (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `v2.10.0`<br/>`v2.9.0` | 63500/65000 (97.69%) | 64563/65000 (99.33%) | 10534/11685 (90.15%) | 11313/11685 (96.82%) | 4.793 | 2.506 | 12.263 | 31.885 |
+| `v2.9.0` - `v2.11.0` | 63500/65000 (97.69%) | 64563/65000 (99.33%) | 10534/11685 (90.15%) | 11313/11685 (96.82%) | 4.793 | 2.506 | 12.263 | 31.885 |
 | `v2.8.0` | 63502/65000 (97.70%) | 64565/65000 (99.33%) | 10546/11685 (90.25%) | 11315/11685 (96.83%) | 4.754 | 2.447 | 12.404 | 30.502 |
 | `v2.7.0` | 63502/65000 (97.70%) | 64564/65000 (99.33%) | 10545/11685 (90.24%) | 11315/11685 (96.83%) | 4.771 | 2.453 | 12.518 | 39.229 |
 | `v2.6.0` | 63454/65000 (97.62%) | 64518/65000 (99.26%) | 10514/11685 (89.98%) | 11280/11685 (96.53%) | 4.822 | 2.492 | 12.904 | 47.310 |
@@ -281,6 +282,7 @@ Public results retain five columns: `Completion Hit`, `Avg Keys Saved`, `Stabili
 
 | Version | Completion Hit | Avg Keys Saved | Stability | Keystroke P95 (ms) | Final P95 (ms) |
 | --- | --- | --- | --- | --- | --- |
+| `v2.11.0` | 10595/12831 (82.57%) | 2.657 | 2233/2287 (97.64%) | 1.640 | 21.508 |
 | `v2.10.0`<br/>`v2.9.0` | 10561/12831 (82.31%) | 2.642 | 2178/2234 (97.49%) | 1.604 | 18.805 |
 | `v2.8.0` | 10506/12831 (81.88%) | 2.634 | 2141/2202 (97.23%) | 1.641 | 18.370 |
 | `v2.7.0` | 10506/12831 (81.88%) | 2.635 | 2141/2202 (97.23%) | 1.680 | 18.933 |
@@ -305,6 +307,7 @@ This benchmark leaves the final four complete Pinyin syllables untyped and evalu
 
 | Version | Local Completion Hit | Predictive Prompt Coverage | Total Keys Saved | P95 (ms) |
 | --- | --- | --- | --- | --- |
+| `v2.11.0` | 3970/16300 (24.36%) | 16160/16300 (99.14%) | 9668 | 136.945 |
 | `v2.10.0`<br/>`v2.9.0` | 4012/16300 (24.61%) | 16217/16300 (99.49%) | 9836 | 147.564 |
 | `v2.8.0` | 3974/16300 (24.38%) | 16231/16300 (99.58%) | 9804 | 145.366 |
 | `v2.7.0` | 3979/16300 (24.41%) | 16232/16300 (99.58%) | 9814 | 147.046 |
@@ -347,6 +350,7 @@ This benchmark types 1,018 sentences of the fixed long-sentence corpus key by ke
 
 | Version | Keys Saved | Hints Right | Tabs | Key P95 (ms) | Hint P95 (ms) |
 | --- | --- | --- | --- | --- | --- |
+| `v2.11.0` | 11044/35563 (31.05%) | 3532/17718 (19.93%) | 2539 | 57.075 | 87.276 |
 | `v2.10.0` | 3986/35563 (11.21%) | 2090/11887 (17.58%) | 1163 | 74.054 | 119.668 |
 
 The benchmark begins with `v2.10.0` as its baseline. The long-sentence completion benchmark asks once, after whole syllables and without the text before the sentence; this one measures the completion area at every key of typing. The user dictionary is disabled, so remembering what was typed takes no part.
