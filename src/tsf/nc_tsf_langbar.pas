@@ -4,10 +4,11 @@ unit nc_tsf_langbar;
 // the input mode button of the taskbar's input indicator (issue #40). From
 // Windows 8 on, the indicator shows an input method's mode through an item
 // whose guidItem is GUID_LBI_INPUTMODE, in place of the profile icon. The
-// button shows zhong or ying as the Cassotis marks write them (mode_icons\):
-// the marks' navy on a light taskbar and their tile's pale blue on a dark one,
-// at the size of the taskbar's DPI (16 px at 100 percent). A left click
-// switches the mode as the configured shortcut does.
+// button shows zhong or ying as the label beside the caret writes them
+// (mode_icons\: Microsoft YaHei UI at the label's size, rendered with the
+// font's hints): the marks' navy on a light taskbar and their tile's pale
+// blue on a dark one, at the size of the taskbar's DPI (16 px at 100
+// percent). A left click switches the mode as the configured shortcut does.
 
 interface
 
