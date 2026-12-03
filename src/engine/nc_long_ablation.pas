@@ -72,7 +72,12 @@ type
         // only as the worker's answer would (dictionary_hint_gives_way).
         // Ablated, it keeps the Tab area whatever the dictionary offers at
         // the new key, as before 2026-12-01.
-        la_tab_carry_yield);
+        la_tab_carry_yield,
+        // A phrase of the short-phrase stage that reads the keys otherwise
+        // (text_misreads_typed_syllables) is no draft, and a correction that
+        // does keeps the draft. Ablated, neither is checked, as before
+        // 2026-12-02.
+        la_short_phrase_reading);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -89,7 +94,7 @@ const
         'short_phrase', 'short_phrase_draft', 'repair_gate', 'short_phrase_rare_entry',
         'tab_typed_reading', 'tab_context', 'tab_partial_syllable', 'tab_memory',
         'tab_short_next', 'tab_model_over_dictionary', 'tab_hidden_hint',
-        'tab_carry_yield');
+        'tab_carry_yield', 'short_phrase_reading');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

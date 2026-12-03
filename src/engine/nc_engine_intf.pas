@@ -141035,7 +141035,7 @@ var
     reading_cuts: TArray<TArray<TArray<Integer>>>;
     items: TncCandidateList;
     scores, plain_scores, corrected_scores: TArray<Single>;
-    judged: Boolean;
+    judged, misread: Boolean;
     best_plain: Single;
     best_index: Integer;
     order: TArray<Integer>;
@@ -141163,6 +141163,9 @@ var
         for k := 0 to units - 1 do
             if not trusted[k] and
                 not m_dictionary.single_char_matches_pinyin(keys[k], text[k + 1]) then Exit;
+        // Nor is a text whose words read the keys otherwise, which the shared
+        // LM scores by what it says (先着地 for "xianzhede" says 着地, zhaodi).
+        if m_dictionary.text_misreads_typed_syllables(text, keys, parts) then Exit;
         drafts := drafts + [text];
         strong_chars := strong_chars + [strong_count];
         draft_readings := draft_readings + [reading];
@@ -142115,6 +142118,11 @@ begin
         except
             Exit;
         end;
+        // A text of the correction that reads the keys otherwise keeps the
+        // draft, as a draft that does is none (text_misreads_typed_syllables).
+        misread := (rc = 1) and (Length(corrected) = units) and (corrected <> draft) and
+            m_dictionary.text_misreads_typed_syllables(corrected, readings[chosen_reading], nil);
+        if misread then rc := 0;
         // How far the shared LM itself rates the correction's text below its
         // draft, when that text was one of the drafts (-1: it was not).
         corrected_gap := -1;
@@ -142172,10 +142180,10 @@ begin
             for index := 0 to High(draft_parts[order[0]]) do
                 prefix := prefix + IntToStr(draft_parts[order[0]][index]);
             m_short_phrase_debug := Format(
-                '[sphrase rc=%d gain=%.2f n=%d lm=%d top=%d lead=%.2f cgap=%.2f alts=%s draft=%s text=%s reading=%d/%d cut=%s syl=%s judged=%d]',
+                '[sphrase rc=%d gain=%.2f n=%d lm=%d top=%d lead=%.2f cgap=%.2f alts=%s draft=%s text=%s reading=%d/%d cut=%s syl=%s judged=%d misread=%d]',
                 [rc, gain, Length(drafts), scored, Ord(top_complete), lead, corrected_gap,
                 alternatives, draft, corrected, chosen_reading, Length(readings), prefix, spelled,
-                Ord(judged)]);
+                Ord(judged), Ord(misread)]);
         end;
         // Without the model's answer nothing is written into the page.
         if rc < 0 then Exit;

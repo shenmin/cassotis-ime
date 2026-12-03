@@ -504,6 +504,8 @@ type
         function get_conversation_frequency_score(const text: string): Integer; override;
         function text_rereads_typed_syllables(const text: string;
             const typed: TArray<string>): Boolean; override;
+        function text_misreads_typed_syllables(const text: string;
+            const typed: TArray<string>; const parts: TArray<Integer>): Boolean; override;
         function get_text_readings(const text: string): TArray<string>;
         function get_text_readings_weighted(const text: string): TncTextReadings;
         function get_candidate_penalty(const pinyin: string; const text: string): Integer; override;
@@ -524,6 +526,8 @@ type
 implementation
 
 uses nc_chinese_script;
+
+{$I nc_char_alone_scores.inc}
 
 var
     g_user_data_generation: Integer;
@@ -20431,6 +20435,255 @@ begin
         parser.Free;
     end;
     Result := best_misread > best_typed;
+end;
+
+// How often a character stands alone in the general text, on the scale of the
+// word frequencies (nc_char_alone_scores.inc): 100 * log10(1 + its occurrences
+// outside the words counted), at least c_character_alone_floor.
+function char_alone_score(const ch: Char): Integer;
+const
+    // About a thousand occurrences: the rarer characters alike.
+    c_character_alone_floor = 300;
+var
+    first, last, middle: Integer;
+begin
+    first := 0;
+    last := High(c_char_alone_codes);
+    while first <= last do
+    begin
+        middle := (first + last) div 2;
+        if c_char_alone_codes[middle] = Word(ch) then
+            Exit(Max(c_character_alone_floor, c_char_alone_scores[middle]));
+        if c_char_alone_codes[middle] < Word(ch) then
+            first := middle + 1
+        else
+            last := middle - 1;
+    end;
+    Result := c_character_alone_floor;
+end;
+
+// The short-phrase stage puts a phrase together from the typed syllables, each
+// character reading its own, and the shared LM scores the phrase as a text, by
+// what it says: 先着地 for "xianzhede" (先着|地, 地 read de) says 先|着地,
+// "land first", and 着地 reads zhaodi; the LM put it 2 nats above 闲着的
+// without a context. What a text says is its cut into the fewest words, the
+// most frequent such cut where several have as many (the sum of the words'
+// scores in the word frequencies), as the lexicon counts the general text:
+// 先|着地 (371) rather than 先着|地 (174), 心下|了然 rather than 心|下了|然.
+// A character the cut leaves alone scores by how often it stands alone
+// (char_alone_score: 的 786, 地 632, 着 606, 先 560, 见 540, 确 441), so
+// 好端端|的 (282 + 786) rather than 好端|端的 (146 + 413, 端的 read duandi),
+// 见面|的 (447 + 786) rather than 见|面的 (540 + 466, 面的 read miandi). A word
+// is two to four characters that the dictionary reads and the general text
+// holds, or a part the text was cut into (an entry of its syllables). The text
+// misreads the keys where that cut holds a common word (about 300 occurrences
+// or more) that reads none of the syllables typed under it, nor reads
+// otherwise only where a shorter word in it reads as typed (睡着了,
+// shuizhaole, where 睡着 reads shuizhe as well); a word inside one part reads
+// as the part does. And the text has to say so clearly: the cut leads the
+// most frequent cut of as many words that holds no such word by 100 or more
+// (ten times as frequent). 先|着地 leads 先着|地 by 125; 会|心地 leads 会心|地
+// by 58 (心地 read xindi) and 会心地, as typed, stays, and so do 利落地,
+// 得当地 and 有心地. A reading that ends in an r alone is no reading here
+// (get_text_readings keeps full pinyin): 点儿 (dianr) and 事儿 (shir) are no
+// words of the cut, and 这儿 reads its zheer as typed. Unlike a Tab continuation
+// (text_rereads_typed_syllables) a typed syllable that is its character's
+// heaviest reading counts as well: the engine wrote the text, the user did
+// not, and 着 and 地 read zhe and de heaviest.
+function TncSqliteDictionary.text_misreads_typed_syllables(const text: string;
+    const typed: TArray<string>; const parts: TArray<Integer>): Boolean;
+const
+    // About 300 occurrences in the general text, as for a Tab continuation.
+    c_misreading_word_frequency = 250;
+    // Ten times as frequent as the best cut that reads as typed.
+    c_misreading_lead = 100;
+    c_longest_word = 4;
+var
+    count, first, stop, idx, score, cut_words, cut_score, alone: Integer;
+    part_of, best_words, best_score, clean_words, clean_score: TArray<Integer>;
+    best_misread: TArray<Boolean>;
+    takes_best, takes_clean: Boolean;
+    polyphonic: TArray<Boolean>;
+    any_polyphonic, inside_part, misread: Boolean;
+    word: string;
+
+    // The share by weight of the word's readings that spell the syllables
+    // typed under it (0: none does; -1: the word has no readings).
+    function typed_share(const word: string; const at: Integer): Double;
+    var
+        word_readings: TncTextReadings;
+        spelled: string;
+        k, typed_weight, total_weight: Integer;
+    begin
+        spelled := '';
+        for k := at to at + Length(word) - 1 do
+            spelled := spelled + LowerCase(Trim(typed[k]));
+        word_readings := get_text_readings_weighted(word);
+        if Length(word_readings.readings) = 0 then
+            Exit(-1);
+        typed_weight := 0;
+        total_weight := 0;
+        for k := 0 to High(word_readings.readings) do
+        begin
+            Inc(total_weight, Max(1, word_readings.weights[k]));
+            if word_readings.readings[k] = spelled then
+                Inc(typed_weight, Max(1, word_readings.weights[k]));
+        end;
+        Result := typed_weight / total_weight;
+    end;
+
+    // Whether every character the word at..stop - 1 reads otherwise than typed,
+    // by one of its readings, lies in a shorter word inside it that reads as
+    // typed: 睡着了 (shuizhaole) for "shuizhele" reads 着 as 睡着 does, which
+    // the lexicon also reads shuizhe, so the text reads the keys as a word of
+    // them does. A character reads as typed where the reading and the typed
+    // syllables agree up to its end or from its start.
+    function inherits_typed_reading(const at, stop: Integer): Boolean;
+    var
+        word_readings: TncTextReadings;
+        spelled, reading: string;
+        offsets: TArray<Integer>;
+        covered: TArray<Boolean>;
+        k, a, b, prefix, suffix, limit: Integer;
+        all_covered: Boolean;
+    begin
+        Result := False;
+        SetLength(offsets, stop - at + 1);
+        spelled := '';
+        for k := at to stop - 1 do
+        begin
+            offsets[k - at] := Length(spelled);
+            spelled := spelled + LowerCase(Trim(typed[k]));
+        end;
+        offsets[stop - at] := Length(spelled);
+        SetLength(covered, stop - at);
+        for a := at to stop - 2 do
+            for b := a + 2 to stop do
+                if (b - a < stop - at) and
+                    (typed_share(Copy(text, a + 1, b - a), a) > 0) then
+                    for k := a to b - 1 do
+                        covered[k - at] := True;
+        word_readings := get_text_readings_weighted(Copy(text, at + 1, stop - at));
+        for reading in word_readings.readings do
+        begin
+            limit := Min(Length(reading), Length(spelled));
+            prefix := 0;
+            while (prefix < limit) and (reading[prefix + 1] = spelled[prefix + 1]) do
+                Inc(prefix);
+            suffix := 0;
+            while (suffix < limit - prefix) and
+                (reading[Length(reading) - suffix] = spelled[Length(spelled) - suffix]) do
+                Inc(suffix);
+            all_covered := True;
+            for k := 0 to stop - at - 1 do
+                if (offsets[k + 1] > prefix) and (offsets[k] < Length(spelled) - suffix) and
+                    not covered[k] then
+                    all_covered := False;
+            if all_covered then
+                Exit(True);
+        end;
+    end;
+begin
+    Result := False;
+    count := Length(text);
+    if (count < 3) or (Length(typed) <> count) or nc_long_ablated(la_short_phrase_reading) then
+        Exit;
+    for idx := 1 to count do
+        if not (((text[idx] >= #$4E00) and (text[idx] <= #$9FFF)) or
+            ((text[idx] >= #$3400) and (text[idx] <= #$4DBF))) then
+            Exit;
+    // Only a character of two readings or more lets a word read the keys
+    // otherwise.
+    SetLength(polyphonic, count);
+    any_polyphonic := False;
+    for idx := 0 to count - 1 do
+    begin
+        polyphonic[idx] := Length(get_text_readings(text[idx + 1])) >= 2;
+        any_polyphonic := any_polyphonic or polyphonic[idx];
+    end;
+    if not any_polyphonic then
+        Exit;
+    // The part of the cut each character lies in (-1: none known).
+    SetLength(part_of, count);
+    for idx := 0 to count - 1 do
+        part_of[idx] := -1;
+    first := 0;
+    for idx := 0 to High(parts) do
+    begin
+        for stop := first to Min(count, first + parts[idx]) - 1 do
+            part_of[stop] := idx;
+        Inc(first, parts[idx]);
+    end;
+    // The cut of the text's first stop characters into the fewest words, the
+    // most frequent such cut, and whether it holds a common word that misreads
+    // the keys; beside it the same of the cuts that hold no such word (clean).
+    // The character alone comes first, so a cut ending in a word replaces it
+    // only by fewer words or a higher sum.
+    SetLength(best_words, count + 1);
+    SetLength(best_score, count + 1);
+    SetLength(best_misread, count + 1);
+    SetLength(clean_words, count + 1);
+    SetLength(clean_score, count + 1);
+    best_words[0] := 0;
+    best_score[0] := 0;
+    best_misread[0] := False;
+    clean_words[0] := 0;
+    clean_score[0] := 0;
+    for stop := 1 to count do
+    begin
+        alone := char_alone_score(text[stop]);
+        best_words[stop] := best_words[stop - 1] + 1;
+        best_score[stop] := best_score[stop - 1] + alone;
+        best_misread[stop] := best_misread[stop - 1];
+        clean_words[stop] := clean_words[stop - 1] + 1;
+        clean_score[stop] := clean_score[stop - 1] + alone;
+        for first := Max(0, stop - c_longest_word) to stop - 2 do
+        begin
+            word := Copy(text, first + 1, stop - first);
+            inside_part := (part_of[first] >= 0) and (part_of[first] = part_of[stop - 1]);
+            // A part of the cut is a word of its own.
+            if inside_part and ((first = 0) or (part_of[first - 1] <> part_of[first])) and
+                ((stop = count) or (part_of[stop] <> part_of[first])) then
+                score := Max(0, get_word_frequency_score(word))
+            else
+            begin
+                score := get_word_frequency_score(word);
+                if (score <= 0) or (Length(get_text_readings(word)) = 0) then
+                    Continue;
+            end;
+            cut_words := best_words[first] + 1;
+            cut_score := best_score[first] + score;
+            takes_best := (cut_words < best_words[stop]) or
+                ((cut_words = best_words[stop]) and (cut_score > best_score[stop]));
+            takes_clean := (clean_words[first] + 1 < clean_words[stop]) or
+                ((clean_words[first] + 1 = clean_words[stop]) and
+                (clean_score[first] + score > clean_score[stop]));
+            if not (takes_best or takes_clean) then
+                Continue;
+            misread := False;
+            if (not inside_part) and (score >= c_misreading_word_frequency) then
+            begin
+                for idx := first to stop - 1 do
+                    misread := misread or polyphonic[idx];
+                misread := misread and (typed_share(word, first) = 0) and
+                    not inherits_typed_reading(first, stop);
+            end;
+            if takes_best then
+            begin
+                best_words[stop] := cut_words;
+                best_score[stop] := cut_score;
+                best_misread[stop] := best_misread[first] or misread;
+            end;
+            if takes_clean and not misread then
+            begin
+                clean_words[stop] := clean_words[first] + 1;
+                clean_score[stop] := clean_score[first] + score;
+            end;
+        end;
+    end;
+    // A clean cut of more words leaves the misreading cut its say.
+    Result := best_misread[count] and not ((clean_words[count] = best_words[count]) and
+        (best_score[count] - clean_score[count] < c_misreading_lead));
 end;
 
 function TncSqliteDictionary.get_conversation_frequency_score(const text: string): Integer;

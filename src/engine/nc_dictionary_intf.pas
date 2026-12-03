@@ -200,6 +200,15 @@ type
           "jiudei", 得到 reads dedao). False where nothing tells. }
         function text_rereads_typed_syllables(const text: string;
             const typed: TArray<string>): Boolean; virtual;
+        { Whether a phrase put together from the typed syllables, a character
+          a syllable, holds a common word that reads none of them as typed and
+          is more frequent than every word in it that does: the text says
+          something else than the keys (先着地 for "xianzhede" reads 着地
+          zhaodi). parts: the words the text was cut into, whose dictionary
+          entries read their syllables (nil: none known). False where nothing
+          tells. }
+        function text_misreads_typed_syllables(const text: string;
+            const typed: TArray<string>; const parts: TArray<Integer>): Boolean; virtual;
         { Records each word as the user's own choice, as often as its count says
           (a word's learning bonus grows with the log of its commits); imported
           is the number of words the user dictionary took. }
@@ -783,6 +792,12 @@ end;
 
 function TncDictionaryProvider.text_rereads_typed_syllables(const text: string;
     const typed: TArray<string>): Boolean;
+begin
+    Result := False;
+end;
+
+function TncDictionaryProvider.text_misreads_typed_syllables(const text: string;
+    const typed: TArray<string>; const parts: TArray<Integer>): Boolean;
 begin
     Result := False;
 end;
