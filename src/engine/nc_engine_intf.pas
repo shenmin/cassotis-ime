@@ -10157,10 +10157,10 @@ begin
             m_composition_display_text, address_completions)
     else if kind in [qik_strokes, qik_components] then
         m_quick_input.generated := shape_input_candidates(kind,
-            nc_quick_input_command(m_composition_display_text))
+            nc_shape_input_keys(m_composition_display_text))
     else if kind <> qik_none then
         m_quick_input.generated := nc_quick_input_candidates(m_composition_display_text,
-            m_config.dictionary_variant = dv_traditional, Now, is_shuangpin_input);
+            m_config.dictionary_variant = dv_traditional, Now);
     // Aliases only decorate the final ordinary pool. They never replace the
     // normal lookup, learning, ranking or completion pipeline.
     Result := m_quick_input.exclusive;
@@ -10301,6 +10301,9 @@ begin
     // A character by its strokes (u and h s p n z) or by the readings of its
     // components (u niu niu niu); nothing without the table, and the page
     // then shows the keys as typed, as for any quick input without a match.
+    // ubh and ucz before any key show how to type them.
+    if keys = '' then
+        Exit(nc_shape_input_guide(kind = qik_strokes, m_config.dictionary_variant = dv_traditional));
     Result := nil;
     table := get_shape_table;
     if table = nil then Exit;
@@ -158459,9 +158462,6 @@ var
             if (m_quick_input.kind = qik_symbols) and
                 (nc_quick_input_command(m_composition_display_text) = '') then
             begin
-                // The entries of strokes and components only say how to
-                // type them: the menu stays as it is.
-                if nc_quick_input_menu_hint(selected.text) then Exit(True);
                 m_composition_display_text := selected.text;
                 m_composition_text := selected.text;
                 build_candidates;
@@ -189170,6 +189170,11 @@ var
                 pool := Copy(Result);
                 sources := Copy(visible_source_indices);
             end;
+            // A page that holds a Wubi code's entries keeps them in the
+            // places a Wubi typist knows: no emoji there (a page of the
+            // code's entries alone has none either, emoji_page_wanted).
+            for idx := 0 to High(pool) do
+                if pool[idx].source = cs_wubi then Exit;
             // The split word keeps the last place of the first page
             // (keep_visible_split_syllable_word) whatever emoji come before.
             kept_last := -1;

@@ -37,15 +37,18 @@ const
 function nc_quick_input_kind(const text: string; const scheme: TncPinyinInputScheme;
     const explicit_mode: Boolean = False): TncQuickInputKind;
 // The menu of u (the command empty): six symbol categories, the date, time
-// and weekday on one page (urq), and two entries that say how to type a
-// character by its strokes and by its components; in double pinyin those
-// begin uu (Shift+U, then u). urq gives the date, then the time and the
-// weekday; the alias rq of full pinyin the date alone.
+// and weekday on one page (urq), and the strokes (ubh) and the components
+// (ucz) of a character. urq gives the date, then the time and the weekday;
+// the alias rq of full pinyin the date alone.
 function nc_quick_input_candidates(const text: string; const traditional: Boolean;
-    const timestamp: TDateTime; const double_pinyin: Boolean = False): TncCandidateList;
-// An entry of the menu that only tells how to type something: choosing it
-// does nothing.
-function nc_quick_input_menu_hint(const text: string): Boolean;
+    const timestamp: TDateTime): TncCandidateList;
+// The keys of a character's strokes or components after u (or uu), without
+// the command ubh or ucz before them: uhs and ubhhs both give hs.
+function nc_shape_input_keys(const text: string): string;
+// The page of ubh or ucz before any key: the five strokes as the characters
+// of one stroke, their keys beside them, and characters by the readings of
+// their components. They commit as any character of the page does.
+function nc_shape_input_guide(const strokes: Boolean; const traditional: Boolean): TncCandidateList;
 // The address as typed, then its completions.
 function nc_quick_address_candidates(const text: string;
     const completions: TArray<string>): TncCandidateList;
@@ -74,11 +77,57 @@ begin
         qik_strokes, qik_components];
 end;
 
+const
+    // The commands of strokes and components (笔画, 拆字). No stroke key is
+    // b and no syllable begins cz, so the keys after u never begin so.
+    c_stroke_command = 'bh';
+    c_component_command = 'cz';
+
 function nc_quick_input_command(const text: string): string;
 begin
     Result := LowerCase(text);
     if (Result <> '') and (Result[1] = 'u') then Delete(Result, 1, 1);
     if (Result <> '') and (Result[1] = 'u') then Delete(Result, 1, 1);
+end;
+
+function nc_shape_input_keys(const text: string): string;
+begin
+    Result := nc_quick_input_command(text);
+    if Result.StartsWith(c_stroke_command) or Result.StartsWith(c_component_command) then
+        Delete(Result, 1, 2);
+end;
+
+function nc_shape_input_guide(const strokes: Boolean; const traditional: Boolean): TncCandidateList;
+
+    procedure add(const text, comment: string);
+    var item: TncCandidate;
+    begin
+        item := Default(TncCandidate);
+        item.text := text;
+        item.comment := comment;
+        item.source := cs_quick_input;
+        Result := Result + [item];
+    end;
+
+begin
+    Result := nil;
+    if strokes then
+    begin
+        if traditional then
+        begin
+            add('一', '橫 h'); add('丨', '豎 s'); add('丿', '撇 p'); add('丶', '點 n'); add('乙', '折 z');
+        end
+        else
+        begin
+            add('一', '横 h'); add('丨', '竖 s'); add('丿', '撇 p'); add('丶', '点 n'); add('乙', '折 z');
+        end;
+    end
+    else
+    begin
+        // Each is the first character its keys give, in both variants.
+        add('明', 'riyue'); add('好', 'nvzi'); add('森', 'mumumu');
+        add('品', 'koukoukou'); add('犇', 'niuniuniu');
+    end;
 end;
 
 function nc_quick_input_kind(const text: string; const scheme: TncPinyinInputScheme;
@@ -97,6 +146,14 @@ begin
                     (key = 'sx') or (key = 'jt') or (key = 'dw') or
                     (key = 'bd') or (key = 'rq') or (key = 'sj') or
                     (key = 'xq') then Exit(qik_symbols);
+                // ubh and ucz, from the menu or typed, and the keys after
+                // them; in every scheme, as the other commands.
+                if key.StartsWith(c_stroke_command) and
+                    ((Length(key) = 2) or nc_is_stroke_keys(Copy(key, 3, MaxInt))) then
+                    Exit(qik_strokes);
+                if key.StartsWith(c_component_command) and
+                    ((Length(key) = 2) or nc_is_component_keys(Copy(key, 3, MaxInt))) then
+                    Exit(qik_components);
                 // Strokes (h s p n z) have no vowel, the readings of
                 // components always one, and no pinyin begins with u: us is
                 // 竖 now, usx still the command. Double pinyin reads u as an
@@ -108,7 +165,7 @@ begin
                 if shape and nc_is_stroke_keys(key) then Exit(qik_strokes);
                 if (scheme = pis_full_pinyin) and (Length(key) = 1) and
                     CharInSet(key[1], ['f', 'x', 's',
-                    'j', 'd', 'b', 'r']) then Exit(qik_symbol_prefix);
+                    'j', 'd', 'b', 'r', 'c']) then Exit(qik_symbol_prefix);
                 if shape and nc_is_component_keys(key) then Exit(qik_components);
             end;
         'i', 'I', 'v', 'V':
@@ -206,19 +263,8 @@ begin
     end;
 end;
 
-const
-    c_menu_stroke_hint = 'hspnz';
-    c_menu_component_hint = 'niuniuniu';
-
-function nc_quick_input_menu_hint(const text: string): Boolean;
-var key: string;
-begin
-    key := nc_quick_input_command(text);
-    Result := (key = c_menu_stroke_hint) or (key = c_menu_component_hint);
-end;
-
 function nc_quick_input_candidates(const text: string; const traditional: Boolean;
-    const timestamp: TDateTime; const double_pinyin: Boolean): TncCandidateList;
+    const timestamp: TDateTime): TncCandidateList;
 var
     key, body, integer_part, fraction, lower_text, upper_text, money,
         negative, upper_digits, lower_digits, decimal_point, digit_text: string;
@@ -283,19 +329,14 @@ begin
     begin
         // Nine entries, a page of the default size: usj and uxq are still
         // typed, their pages being part of urq's.
-        for body in ['fh', 'xh', 'sx', 'jt', 'dw', 'bd', 'rq'] do
+        for body in ['fh', 'xh', 'sx', 'jt', 'dw', 'bd', 'rq', c_stroke_command,
+            c_component_command] do
             add('u' + body);
-        // Double pinyin reads Shift+U before a letter as an initial: the
-        // strokes and components follow a second u there.
-        if double_pinyin then body := 'uu' else body := 'u';
-        add(body + c_menu_stroke_hint);
-        add(body + c_menu_component_hint);
         set_comment(0, '特殊符号', '特殊符號'); set_comment(1, '数字序号', '數字序號');
         set_comment(2, '数学符号', '數學符號'); set_comment(3, '箭头', '箭頭');
         set_comment(4, '单位', '單位'); set_comment(5, '标点', '標點');
         set_comment(6, '日期时间', '日期時間');
-        set_comment(7, '笔画：横竖撇点折', '筆畫：橫豎撇點折');
-        set_comment(8, '拆字：犇', '拆字：犇');
+        set_comment(7, '笔画', '筆畫'); set_comment(8, '拆字', '拆字');
     end
     else if key = 'fh' then
         symbols('★|☆|●|○|◆|◇|■|□|▲|△|▼|▽|✓|✗|√|×|※|∞|©|®|™|…|§|¶|·|◎|⊙|⊕|⊗')

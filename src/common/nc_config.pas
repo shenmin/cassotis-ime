@@ -951,7 +951,7 @@ begin
     Result.wubi_mixed := False;
     Result.wubi_context_order := True;
     Result.tab_memory := True;
-    Result.emoji_candidates := False;
+    Result.emoji_candidates := True;
 end;
 
 constructor TncConfigManager.create(const config_path: string;
@@ -1234,7 +1234,7 @@ begin
         Result.wubi_context_order := safe_ini_read_bool(ini, 'engine',
             'wubi_context_order', True);
         Result.tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
-        Result.emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', False);
+        Result.emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', True);
         nc_normalize_wubi_mixed_config(Result);
         shortcut_values_valid := True;
         Result.shortcuts := nc_default_shortcut_config;
@@ -1496,7 +1496,7 @@ begin
         wubi_mixed := safe_ini_read_bool(ini, 'engine', 'wubi_mixed', False);
         wubi_context_order := safe_ini_read_bool(ini, 'engine', 'wubi_context_order', True);
         tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
-        emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', False);
+        emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', True);
         ini.EraseSection('engine');
         ini.WriteInteger('engine', 'input_mode', Ord(input_mode));
         ini.WriteString('engine', 'pinyin_scheme',

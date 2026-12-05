@@ -193,7 +193,7 @@ This file lists third-party software/data used by Cassotis IME and the related l
 
 - Component: the tables of emoji shown after words
   (`base_dict\emoji_sc.txt`, `base_dict\emoji_tc.txt`; the option
-  `[engine] emoji_candidates`, off by default), which the lexicon builds
+  `[engine] emoji_candidates`, on by default), which the lexicon builds
   (`scripts/build_emoji_table.py` of cassotis-lexicon) and the IME reads only
   with the option on. Data files shipped beside the program.
 - Source: Unicode Common Locale Data Repository (CLDR), release 49: the

@@ -1,7 +1,7 @@
 unit nc_emoji;
 
 { Emoji that follow a word on the candidate page ([engine] emoji_candidates,
-  off by default). The tables are the lexicon's data/generated/emoji_sc.txt
+  on by default). The tables are the lexicon's data/generated/emoji_sc.txt
   and emoji_tc.txt (scripts/build_emoji_table.py, from the Chinese annotations
   of Unicode CLDR): a word, an emoji and the Emoji version that brought it, a
   word's emoji in their order. An emoji newer than the system's emoji font
