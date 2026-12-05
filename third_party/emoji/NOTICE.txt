@@ -1,0 +1,22 @@
+Emoji tables (base_dict\emoji_sc.txt, emoji_tc.txt)
+
+The tables of emoji shown after words (the option [engine] emoji_candidates)
+are built by the Cassotis lexicon (scripts/build_emoji_table.py) from the
+following data of the Unicode Common Locale Data Repository, release 49:
+
+- common/annotations/zh.xml and zh_Hant.xml, and
+  common/annotationsDerived/zh.xml and zh_Hant.xml: the Chinese names and
+  keywords of emoji;
+- emoji-test.txt of Emoji 18.0, as CLDR's tools carry it: the emoji, their
+  qualification and the Emoji version of each.
+
+https://cldr.unicode.org/
+https://github.com/unicode-org/cldr/tree/release-49
+
+They were changed: a word of the lexicon takes the emoji whose name it is or
+whose keywords and name both contain it, the words typed most take the emoji
+of a list reviewed by hand, and only fully qualified emoji of Emoji 15.1 or
+earlier are kept, without skin tones or national flags.
+
+Copyright (c) 2001-2026 Unicode, Inc. The data is used under the Unicode
+License v3, included as UNICODE-LICENSE.txt.

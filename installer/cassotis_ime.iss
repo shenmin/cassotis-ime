@@ -88,6 +88,8 @@ Source: "{#SourceRoot}\third_party\opencc\LICENSE"; DestDir: "{app}\licenses\ope
 Source: "{#SourceRoot}\third_party\wubi_haifeng\LICENSE"; DestDir: "{app}\licenses\wubi_haifeng"; Flags: ignoreversion
 Source: "{#SourceRoot}\third_party\shape_input\NOTICE.txt"; DestDir: "{app}\licenses\shape_input"; Flags: ignoreversion
 Source: "{#SourceRoot}\third_party\shape_input\CHAIZI-LICENSE.txt"; DestDir: "{app}\licenses\shape_input"; Flags: ignoreversion
+Source: "{#SourceRoot}\third_party\emoji\NOTICE.txt"; DestDir: "{app}\licenses\emoji"; Flags: ignoreversion
+Source: "{#SourceRoot}\third_party\emoji\UNICODE-LICENSE.txt"; DestDir: "{app}\licenses\emoji"; Flags: ignoreversion
 
 ; Immutable base dictionaries are readable by every Windows account. Only
 ; learned words and configuration belong in an individual user's profile.
@@ -97,6 +99,9 @@ Source: "{#RuntimeDataSourceDir}\dict_tc.db"; DestDir: "{#InstallRuntimeDir}\bas
 Source: "{#RuntimeDataSourceDir}\wubi86_table.txt"; DestDir: "{#InstallRuntimeDir}\base_dict"; Flags: ignoreversion onlyifdoesntexist; BeforeInstall: BeforeDictionaryInstall
 Source: "{#RuntimeDataSourceDir}\shape_input_sc.txt"; DestDir: "{#InstallRuntimeDir}\base_dict"; Flags: ignoreversion onlyifdoesntexist; BeforeInstall: BeforeDictionaryInstall
 Source: "{#RuntimeDataSourceDir}\shape_input_tc.txt"; DestDir: "{#InstallRuntimeDir}\base_dict"; Flags: ignoreversion onlyifdoesntexist; BeforeInstall: BeforeDictionaryInstall
+; The tables of emoji after words, read only with that option on.
+Source: "{#RuntimeDataSourceDir}\emoji_sc.txt"; DestDir: "{#InstallRuntimeDir}\base_dict"; Flags: ignoreversion onlyifdoesntexist; BeforeInstall: BeforeDictionaryInstall
+Source: "{#RuntimeDataSourceDir}\emoji_tc.txt"; DestDir: "{#InstallRuntimeDir}\base_dict"; Flags: ignoreversion onlyifdoesntexist; BeforeInstall: BeforeDictionaryInstall
 [Run]
 Filename: "{#InstallRuntimeDir}\cassotis_ime_profile_reg.exe"; \
     Parameters: "register_tsf -dll_path ""{#InstallRuntimeDir}\cassotis_ime_svr.dll"" -skip_profile"; \

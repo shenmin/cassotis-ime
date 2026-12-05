@@ -96,7 +96,9 @@ $requiredFiles = @(
     'third_party\opencc\LICENSE',
     'third_party\wubi_haifeng\LICENSE',
     'third_party\shape_input\NOTICE.txt',
-    'third_party\shape_input\CHAIZI-LICENSE.txt'
+    'third_party\shape_input\CHAIZI-LICENSE.txt',
+    'third_party\emoji\NOTICE.txt',
+    'third_party\emoji\UNICODE-LICENSE.txt'
 )
 
 foreach ($relativePath in $requiredFiles) {
@@ -110,6 +112,9 @@ require-path (Join-Path $runtimeDataSourceDir 'wubi86_table.txt')
 # The stroke and component tables of u (rebuild_dict.ps1 copies them).
 require-path (Join-Path $runtimeDataSourceDir 'shape_input_sc.txt')
 require-path (Join-Path $runtimeDataSourceDir 'shape_input_tc.txt')
+# The tables of emoji after words (rebuild_dict.ps1 copies them).
+require-path (Join-Path $runtimeDataSourceDir 'emoji_sc.txt')
+require-path (Join-Path $runtimeDataSourceDir 'emoji_tc.txt')
 
 # The runtime reads short-word promotions from the dictionary instead of a
 # model, and the word frequencies of the general text and of conversation for

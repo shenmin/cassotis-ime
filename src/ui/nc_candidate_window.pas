@@ -25,7 +25,8 @@ uses
     nc_version_info,
     nc_candidate_theme,
     nc_candidate_paging,
-    nc_pinyin_input_diagnostics;
+    nc_pinyin_input_diagnostics,
+    nc_color_text;
 
 type
     TncCandidateRemoveEvent = procedure(const candidate_index: Integer) of object;
@@ -139,6 +140,12 @@ type
             const display_kind: TncCandidateDisplayKind): TColor;
         function canvas_font_can_render_text(const text: string): Boolean;
         procedure assign_list_font_for_text(const text: string; const font_color: TColor);
+        // The em of the canvas's font in pixels: the size of an emoji drawn
+        // in colour beside it.
+        function canvas_font_em_pixels: Single;
+        // The width of candidate i's text in the canvas's font, an emoji's as
+        // the emoji font sets it.
+        function candidate_text_width(const index: Integer): Integer;
         function hit_test_candidate_index(const point: TPoint): Integer;
         function hit_test_remove_candidate_index(const point: TPoint): Integer;
         procedure recompute_remove_button_rects;
@@ -1525,6 +1532,31 @@ begin
     SetTextColor(Canvas.Handle, ColorToRGB(Canvas.Font.Color));
 end;
 
+function TncCandidateWindow.canvas_font_em_pixels: Single;
+var
+    metrics: TTextMetric;
+    old_font: HGDIOBJ;
+begin
+    Result := Abs(Canvas.Font.Height);
+    old_font := SelectObject(Canvas.Handle, Canvas.Font.Handle);
+    try
+        if GetTextMetrics(Canvas.Handle, metrics) then
+            Result := metrics.tmHeight - metrics.tmInternalLeading;
+    finally
+        if (old_font <> 0) and (old_font <> HGDIOBJ(GDI_ERROR)) then
+            SelectObject(Canvas.Handle, old_font);
+    end;
+end;
+
+function TncCandidateWindow.candidate_text_width(const index: Integer): Integer;
+begin
+    Result := 0;
+    if (index < Length(m_candidate_sources)) and (m_candidate_sources[index] = cs_emoji) then
+        Result := nc_color_text_width(m_candidate_lines[index], canvas_font_em_pixels);
+    if Result <= 0 then
+        Result := Canvas.TextWidth(m_candidate_lines[index]);
+end;
+
 function TncCandidateWindow.format_page_text(const page_index: Integer; const page_count: Integer): string;
 var
     current_page: Integer;
@@ -1618,7 +1650,7 @@ begin
         assign_list_font_for_text(m_candidate_lines[i], m_list_font.Color);
         // Reserve numbering on every row so changing the active page cannot shift text.
         m_candidate_number_widths[i] := Canvas.TextWidth(candidate_selection_label(i));
-        main_text_width := m_candidate_number_widths[i] + Canvas.TextWidth(m_candidate_lines[i]);
+        main_text_width := m_candidate_number_widths[i] + candidate_text_width(i);
         if (i < Length(m_candidate_suffixes)) and (m_candidate_suffixes[i] <> '') then
         begin
             assign_list_font_for_text(m_candidate_suffixes[i], m_list_font.Color);
@@ -2157,8 +2189,11 @@ begin
             draw_canvas_text(Canvas, candidate_selection_label(i), number_rect,
                 DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
         text_rect.Left := number_rect.Right;
-        draw_canvas_text(Canvas, m_candidate_lines[i], text_rect,
-            DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
+        // An emoji in its colours; GDI draws it in the text colour.
+        if (candidate_source <> cs_emoji) or not nc_draw_color_text(Canvas.Handle,
+            m_candidate_lines[i], text_rect, canvas_font_em_pixels, Canvas.Font.Color) then
+            draw_canvas_text(Canvas, m_candidate_lines[i], text_rect,
+                DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
         if (i < Length(m_candidate_suffixes)) and (m_candidate_suffixes[i] <> '') then
         begin
             suffix_rect := text_rect;

@@ -59,6 +59,9 @@ function get_default_wubi_table_path: string;
 // beside the base dictionaries (the lexicon's data/generated/
 // shape_input_{sc,tc}.txt).
 function get_default_shape_table_path(const traditional: Boolean): string;
+// The variant's table of emoji after words (nc_emoji), beside the base
+// dictionaries (the lexicon's data/generated/emoji_{sc,tc}.txt).
+function get_default_emoji_table_path(const traditional: Boolean): string;
 // The mixed scheme types full pinyin and only simplified Chinese: a
 // configuration that has it on together with another pinyin scheme or the
 // traditional variant gets full pinyin and the simplified variant.
@@ -948,6 +951,7 @@ begin
     Result.wubi_mixed := False;
     Result.wubi_context_order := True;
     Result.tab_memory := True;
+    Result.emoji_candidates := False;
 end;
 
 constructor TncConfigManager.create(const config_path: string;
@@ -1230,6 +1234,7 @@ begin
         Result.wubi_context_order := safe_ini_read_bool(ini, 'engine',
             'wubi_context_order', True);
         Result.tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
+        Result.emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', False);
         nc_normalize_wubi_mixed_config(Result);
         shortcut_values_valid := True;
         Result.shortcuts := nc_default_shortcut_config;
@@ -1428,6 +1433,7 @@ begin
         ini.WriteBool('engine', 'wubi_mixed', config.wubi_mixed);
         ini.WriteBool('engine', 'wubi_context_order', config.wubi_context_order);
         ini.WriteBool('engine', 'tab_memory', config.tab_memory);
+        ini.WriteBool('engine', 'emoji_candidates', config.emoji_candidates);
         ini.WriteString('shortcuts', 'input_mode_toggle',
             nc_shortcut_to_text(shortcut_config.input_mode_toggle));
         ini.WriteString('shortcuts', 'punctuation_toggle',
@@ -1467,6 +1473,7 @@ var
     wubi_mixed: Boolean;
     wubi_context_order: Boolean;
     tab_memory: Boolean;
+    emoji_candidates: Boolean;
 begin
     if (m_config_path = '') or (not m_config_mutex_owned) then
     begin
@@ -1489,6 +1496,7 @@ begin
         wubi_mixed := safe_ini_read_bool(ini, 'engine', 'wubi_mixed', False);
         wubi_context_order := safe_ini_read_bool(ini, 'engine', 'wubi_context_order', True);
         tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
+        emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', False);
         ini.EraseSection('engine');
         ini.WriteInteger('engine', 'input_mode', Ord(input_mode));
         ini.WriteString('engine', 'pinyin_scheme',
@@ -1496,6 +1504,7 @@ begin
         ini.WriteBool('engine', 'wubi_mixed', wubi_mixed);
         ini.WriteBool('engine', 'wubi_context_order', wubi_context_order);
         ini.WriteBool('engine', 'tab_memory', tab_memory);
+        ini.WriteBool('engine', 'emoji_candidates', emoji_candidates);
         ini.WriteBool('engine', 'full_width_mode', full_width_mode);
         ini.WriteBool('engine', 'punctuation_full_width', punctuation_full_width);
         ini.WriteBool('engine', 'decimal_period_after_digit', decimal_period_after_digit);
@@ -1669,6 +1678,16 @@ begin
     else
         Result := nc_select_base_dictionary_path(get_module_directory,
             get_runtime_data_directory, 'shape_input_sc.txt');
+end;
+
+function get_default_emoji_table_path(const traditional: Boolean): string;
+begin
+    if traditional then
+        Result := nc_select_base_dictionary_path(get_module_directory,
+            get_runtime_data_directory, 'emoji_tc.txt')
+    else
+        Result := nc_select_base_dictionary_path(get_module_directory,
+            get_runtime_data_directory, 'emoji_sc.txt');
 end;
 
 procedure nc_normalize_wubi_mixed_config(var config: TncEngineConfig);

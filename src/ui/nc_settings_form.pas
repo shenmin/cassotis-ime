@@ -251,6 +251,7 @@ type
         m_chk_auto_english: TncModernCheckBox;
         m_chk_wubi_context_order: TncModernCheckBox;
         m_chk_tab_memory: TncModernCheckBox;
+        m_chk_emoji_candidates: TncModernCheckBox;
         m_chk_show_status_widget: TncModernCheckBox;
         m_chk_input_mode_hint: TncModernCheckBox;
         m_track_status_widget_transparency: TTrackBar;
@@ -601,6 +602,9 @@ resourcestring
     SCheckFullWidthMode = '使用全角输入';
     SCheckAutoEnglish = '识别英文单词，空格直接上屏';
     SAutoEnglishHint = '全拼、半角输入时生效；中文候选的数字编号保持不变。';
+    SCheckEmojiCandidates = '词后显示表情';
+    SEmojiCandidatesHint = '有对应表情（emoji）的词，后面跟着显示表情，每页最多两个；' +
+        '选中表情只上屏表情本身。';
     SCheckWubiContextOrder = '重码按上下文排序';
     SWubiContextOrderHint = '五笔混输时生效：有前文时，语言模型把最合前文的重码排到首位，' +
         '其余保持码表顺序；不选则始终按码表顺序。';
@@ -2503,6 +2507,7 @@ begin
     update_check_box_metrics(m_chk_auto_english);
     update_check_box_metrics(m_chk_wubi_context_order);
     update_check_box_metrics(m_chk_tab_memory);
+    update_check_box_metrics(m_chk_emoji_candidates);
     update_check_box_metrics(m_chk_decimal_period_after_digit);
     update_check_box_metrics(m_chk_fuzzy_pinyin_enabled);
     for fuzzy_rule := Low(TncFuzzyPinyinRule) to
@@ -2821,6 +2826,20 @@ begin
     m_chk_full_width_mode := create_check_box(Self, input_group, top, SCheckFullWidthMode, mark_dirty);
     m_chk_full_width_mode.Name := 'FullWidthMode';
     place_in_control_column(m_chk_full_width_mode, input_group);
+    // Beside it, under the box beside the scheme list: the card does not
+    // grow.
+    m_chk_emoji_candidates := create_check_box(Self, input_group, top,
+        SCheckEmojiCandidates, mark_dirty);
+    m_chk_emoji_candidates.Name := 'EmojiCandidates';
+    m_chk_emoji_candidates.Hint := SEmojiCandidatesHint;
+    m_chk_emoji_candidates.ShowHint := True;
+    m_chk_emoji_candidates.Left := m_chk_wubi_context_order.Left;
+    m_chk_emoji_candidates.Width := input_group.ClientWidth -
+        m_chk_emoji_candidates.Left - scale_ui(c_label_left);
+    m_chk_emoji_candidates.Anchors := [akLeft, akTop, akRight];
+    m_chk_full_width_mode.Width := m_chk_emoji_candidates.Left - m_chk_full_width_mode.Left -
+        scale_ui(8);
+    m_chk_full_width_mode.Anchors := [akLeft, akTop];
     m_chk_auto_english := create_check_box(Self, input_group,
         top + scale_ui(c_check_row_pitch), SCheckAutoEnglish, mark_dirty);
     m_chk_auto_english.Name := 'AutoEnglish';
@@ -4949,6 +4968,7 @@ begin
         m_chk_full_width_mode.Checked := default_engine_config.full_width_mode;
         m_chk_auto_english.Checked := default_engine_config.auto_english;
         m_chk_wubi_context_order.Checked := default_engine_config.wubi_context_order;
+        m_chk_emoji_candidates.Checked := default_engine_config.emoji_candidates;
         update_wubi_controls;
     end
     else if m_page_control.ActivePage = m_tab_appearance then
@@ -5581,6 +5601,8 @@ begin
         m_chk_auto_english.Checked := m_engine_config.auto_english;
     if m_chk_wubi_context_order <> nil then
         m_chk_wubi_context_order.Checked := m_engine_config.wubi_context_order;
+    if m_chk_emoji_candidates <> nil then
+        m_chk_emoji_candidates.Checked := m_engine_config.emoji_candidates;
     update_wubi_controls;
     load_custom_phrase_controls(m_engine_config.custom_phrases);
     if m_chk_show_status_widget <> nil then
@@ -5778,6 +5800,7 @@ begin
     next_config.full_width_mode := m_chk_full_width_mode.Checked;
     next_config.auto_english := m_chk_auto_english.Checked;
     next_config.wubi_context_order := m_chk_wubi_context_order.Checked;
+    next_config.emoji_candidates := m_chk_emoji_candidates.Checked;
     next_config.tab_memory := m_chk_tab_memory.Checked;
     next_config.input_mode_hint := m_chk_input_mode_hint.Checked;
     next_config.punctuation_full_width := m_combo_punctuation_mode.ItemIndex <> 1;

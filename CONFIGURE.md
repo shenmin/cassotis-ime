@@ -38,6 +38,7 @@ Notes:
 | `wubi_mixed` | Wubi mixed input | `true` / `false` | `false` | `wubi_mixed=true` | Wubi 86 codes and Full Pinyin typed in one mode; `pinyin_scheme` is read as Full Pinyin meanwhile. Simplified only: together with `variant=traditional` in `[dictionary]` the scheme wins and the variant goes back to simplified. Also under Settings > General > Input > Input scheme (五笔混输（86）). |
 | `wubi_context_order` | Order a Wubi code's entries by the context | `true` / `false` | `true` | `wubi_context_order=false` | In the Wubi mixed scheme only: after a context the language model puts the entry that fits it best first, the others keep the table's order; off, the table's order always. The check box beside the input scheme in the settings. |
 | `tab_memory` | Remember what was typed | `true` / `false` | `true` | `tab_memory=false` | Two or three characters with the character behind them, typed twice, are kept in the user dictionary and counted from then on; where the same characters went on with the same character three times or more, and in at least half of the times they went on at all, the completion area offers that character the next time, with what follows it the same way. Text typed once is not written to disk (it stays in memory for the session, to recognise the second time); letters, digits and punctuation are not recorded. Off, nothing is recorded and nothing recorded is used; clearing the user dictionary clears this as well. The check box beside the completion key under Settings > Keys > One-key completion (记住打过的话). |
+| `emoji_candidates` | Emoji after words | `true` / `false` | `false` | `emoji_candidates=true` | On, a word that has an emoji is followed on the candidate page by its emoji, at most two a page; a word that is the only one with an emoji on its page may take two. The emoji come from the Chinese annotations of Unicode CLDR, and only those the system's emoji font can draw are shown; choosing one commits the emoji alone and teaches nothing. Simplified and traditional alike; not on Wubi codes, quick input or English. The check box under Settings > General > Input (词后显示表情). |
 | `full_width_mode` | Full-width output | `true` / `false` | `false` | `full_width_mode=false` | When enabled, ASCII characters are mapped to full-width forms. Toggle at runtime with Shift+Space. |
 | `punctuation_full_width` | Chinese punctuation style | `true` / `false` | `true` | `punctuation_full_width=true` | Uses Chinese punctuation, except for the half-width symbols in `[punctuation]`. Toggle at runtime with Ctrl+Period. |
 | `decimal_period_after_digit` | Decimal point after consecutively typed digits | `true` / `false` | `true` | `decimal_period_after_digit=true` | In Chinese punctuation mode, pressing the period key immediately after typing a digit produces `.` rather than `。`. Existing or pasted text is not considered; moving the caret or pressing another key cancels the conversion. The checkbox is disabled in English punctuation mode without clearing the saved preference. |
@@ -160,6 +161,7 @@ Installed base dictionaries ship with each runtime version and are read-only for
 | Simplified base dictionary file | `<current installed runtime>\base_dict\dict_sc.db` |
 | Traditional base dictionary file | `<current installed runtime>\base_dict\dict_tc.db` |
 | Stroke and component tables (simplified / traditional) | `<current installed runtime>\base_dict\shape_input_sc.txt`, `shape_input_tc.txt` |
+| Emoji tables (simplified / traditional) | `<current installed runtime>\base_dict\emoji_sc.txt`, `emoji_tc.txt` |
 | User dictionary file | `%LOCALAPPDATA%\CassotisIme\data\user_dict.db` |
 
 Development builds, which have no `base_dict` beside the program, and earlier installed versions use `dict_sc.db` and `dict_tc.db` under `%LOCALAPPDATA%\CassotisIme\data`. Once a new version is installed, the copies of these two base dictionaries that earlier versions left there in each account are removed (except development dictionaries built by `out\rebuild_dict.ps1`); user dictionaries and learned data are neither removed nor shared between accounts.
@@ -191,6 +193,7 @@ pinyin_scheme=full-pinyin
 wubi_mixed=false
 wubi_context_order=true
 tab_memory=true
+emoji_candidates=false
 full_width_mode=false
 punctuation_full_width=true
 decimal_period_after_digit=true

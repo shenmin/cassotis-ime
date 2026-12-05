@@ -17,6 +17,7 @@ uses
     nc_address_input,
     nc_wubi_table,
     nc_shape_input,
+    nc_emoji,
     nc_wubi_input,
     nc_english_input,
     nc_candidate_presentation,
@@ -694,6 +695,10 @@ type
         // variant, read when first asked for.
         m_shape_tables: array[TncDictionaryVariant] of TncShapeTable;
         m_shape_tables_tried: array[TncDictionaryVariant] of Boolean;
+        // The tables of emoji after words (shared, not owned), one a
+        // variant, read when first asked for.
+        m_emoji_tables: array[TncDictionaryVariant] of TncEmojiTable;
+        m_emoji_tables_tried: array[TncDictionaryVariant] of Boolean;
         m_wubi_page: Boolean;
         m_wubi_code: string;
         m_wubi_additions: TncCandidateList;
@@ -1317,6 +1322,17 @@ type
             const keys: string): TncCandidateList;
         function get_wubi_table: TncWubiTable;
         function get_shape_table: TncShapeTable;
+        function get_emoji_table: TncEmojiTable;
+        // Emoji go on the pages of an input typed in Chinese mode with
+        // nothing confirmed before it, the option on; not with quick input
+        // or on Wubi's own pages.
+        function emoji_page_wanted: Boolean;
+        // The emoji that follow a candidate: a whole reading of the input
+        // (no comment) that the table holds.
+        function emoji_for_candidate(const candidate: TncCandidate): TArray<string>;
+        // The page without its emoji, for what reads the page's readings
+        // (Tab, the English slot): an emoji is no reading of the keys.
+        function visible_page_readings(out sources: TArray<Integer>): TncCandidateList;
         function wubi_active: Boolean;
         function get_wubi_code: string;
         function wubi_code_candidates(const code: string; const with_hints: Boolean): TncCandidateList;
@@ -1472,6 +1488,9 @@ type
         // The stroke and component table of a variant, instead of the one
         // beside the base dictionaries (tests); not owned.
         procedure set_shape_table(const variant: TncDictionaryVariant; const table: TncShapeTable);
+        // The emoji table of a variant, instead of the one beside the base
+        // dictionaries (tests); not owned.
+        procedure set_emoji_table(const variant: TncDictionaryVariant; const table: TncEmojiTable);
         // The Wubi codes that type a text in the mixed scheme ('' outside it,
         // and for a text the table does not hold): a character's full code,
         // after its shortest code where that is shorter; a word's code where
@@ -7531,7 +7550,8 @@ begin
     syllables := get_effective_compact_pinyin_syllables(m_composition_text, False);
     visible_top := '';
     for idx := 0 to High(m_visible_candidates_cache) do
-        if (Trim(m_visible_candidates_cache[idx].comment) = '') and
+        if (m_visible_candidates_cache[idx].source <> cs_emoji) and
+            (Trim(m_visible_candidates_cache[idx].comment) = '') and
             (Trim(m_visible_candidates_cache[idx].text) <> '') and
             (get_candidate_text_unit_count(Trim(m_visible_candidates_cache[idx].text)) =
             Length(syllables)) then
@@ -7680,6 +7700,7 @@ var
     procedure adopt_corrected_prefix;
     var
         visible: TncCandidateList;
+        visible_sources: TArray<Integer>;
         parts: TArray<string>;
         validated: TncValidatedRepairPath;
         unit_idx: Integer;
@@ -7691,8 +7712,8 @@ var
 {$ENDIF}
         if not has_validated_completion_prefix then Exit;
         validated := m_local_repair_validated;
-        visible := m_visible_candidates_cache;
-        if Length(visible[0].text) <> Length(syllables) then Exit;
+        visible := visible_page_readings(visible_sources);
+        if (Length(visible) = 0) or (Length(visible[0].text) <> Length(syllables)) then Exit;
         parts := validated.aligned_pinyin.Split([#3], TStringSplitOptions.ExcludeEmpty);
         if Length(parts) <> Length(syllables) then Exit;
         for unit_idx := 0 to High(parts) do
@@ -7701,7 +7722,7 @@ var
         // guard invocation. Never splice corrected text into old word lengths.
         corrected_path := validated.segment_path;
         completion_candidates := visible;
-        completion_sources := Copy(m_visible_candidate_source_indices_cache);
+        completion_sources := visible_sources;
         corrected_prefix := True;
     end;
 
@@ -8098,8 +8119,7 @@ begin
         (Length(m_visible_candidates_cache) > 0) and
         (Length(m_visible_candidates_cache) = Length(m_visible_candidate_source_indices_cache)) then
     begin
-        completion_candidates := m_visible_candidates_cache;
-        completion_sources := Copy(m_visible_candidate_source_indices_cache);
+        completion_candidates := visible_page_readings(completion_sources);
         if Trim(completion_candidates[0].comment) = '' then
             tab_second_text := get_tab_second_text(Trim(completion_candidates[0].text),
                 tab_second_path);
@@ -9662,6 +9682,7 @@ var
     completion: TncOneKeyCompletion;
     context_value: string;
     model: IncCharLm;
+    reading_sources: TArray<Integer>;
 begin
     if (m_one_key_completion.text <> '') and
         (m_one_key_completion.source <> okcs_exact_tail_fallback) then Exit;
@@ -9693,7 +9714,7 @@ begin
         model := nil;
     context_value := trim_left_context_to_sentence(context_value, c_exact_tail_context_length);
     if nc_try_exact_tail_completion(m_dictionary, m_composition_text,
-        m_visible_candidates_cache, completion, model, context_value) then
+        visible_page_readings(reading_sources), completion, model, context_value) then
     begin
         m_one_key_completion := completion;
         m_one_key_completion_query_prefix := normalize_pinyin_text(m_composition_text);
@@ -9711,6 +9732,8 @@ var
     syllables: TncPinyinParseResult;
     text, path: string;
     idx: Integer;
+    readings: TncCandidateList;
+    reading_sources: TArray<Integer>;
 begin
     // Neither a long request nor an exact-tail reading: continue from the first
     // complete visible reading (one word covering the input), else from the
@@ -9724,21 +9747,22 @@ begin
     syllables := get_effective_compact_pinyin_syllables(m_composition_text, False);
     text := '';
     path := '';
-    for idx := 0 to High(m_visible_candidates_cache) do
-        if (Trim(m_visible_candidates_cache[idx].comment) = '') and
-            (Trim(m_visible_candidates_cache[idx].text) <> '') and
-            (get_candidate_text_unit_count(Trim(m_visible_candidates_cache[idx].text)) =
+    readings := visible_page_readings(reading_sources);
+    for idx := 0 to High(readings) do
+        if (Trim(readings[idx].comment) = '') and
+            (Trim(readings[idx].text) <> '') and
+            (get_candidate_text_unit_count(Trim(readings[idx].text)) =
             Length(syllables)) then
         begin
-            text := Trim(m_visible_candidates_cache[idx].text);
-            path := Trim(get_segment_path_for_candidate(m_visible_candidates_cache[idx],
-                m_visible_candidate_source_indices_cache[idx]));
+            text := Trim(readings[idx].text);
+            path := Trim(get_segment_path_for_candidate(readings[idx],
+                reading_sources[idx]));
             if path = '' then
                 path := text;
             Break;
         end;
     if (text = '') and not nc_decode_tail_reading(m_dictionary, m_composition_text,
-        m_visible_candidates_cache, model, context, text, path) then
+        readings, model, context, text, path) then
         Exit;
     reading := Default(TncOneKeyCompletion);
     reading.text := text;
@@ -10200,6 +10224,73 @@ procedure TncEngine.set_shape_table(const variant: TncDictionaryVariant;
 begin
     m_shape_tables[variant] := table;
     m_shape_tables_tried[variant] := True;
+end;
+
+function TncEngine.get_emoji_table: TncEmojiTable;
+var
+    variant: TncDictionaryVariant;
+begin
+    variant := m_config.dictionary_variant;
+    if (m_emoji_tables[variant] = nil) and (not m_emoji_tables_tried[variant]) then
+    begin
+        m_emoji_tables_tried[variant] := True;
+        m_emoji_tables[variant] := nc_emoji_shared_table(
+            get_default_emoji_table_path(variant = dv_traditional));
+    end;
+    Result := m_emoji_tables[variant];
+end;
+
+procedure TncEngine.set_emoji_table(const variant: TncDictionaryVariant;
+    const table: TncEmojiTable);
+begin
+    m_emoji_tables[variant] := table;
+    m_emoji_tables_tried[variant] := True;
+end;
+
+function TncEngine.emoji_page_wanted: Boolean;
+begin
+    Result := m_config.emoji_candidates and (m_config.input_mode = im_chinese) and
+        (m_composition_text <> '') and (m_confirmed_text = '') and
+        (m_quick_input.kind = qik_none) and (not m_wubi_page) and
+        (get_emoji_table <> nil);
+end;
+
+function TncEngine.emoji_for_candidate(const candidate: TncCandidate): TArray<string>;
+var
+    table: TncEmojiTable;
+    text: string;
+begin
+    Result := nil;
+    if (not (candidate.source in [cs_rule, cs_user])) or (Trim(candidate.comment) <> '') or
+        (candidate.display_kind = cdk_sentence_prefix) then Exit;
+    text := Trim(candidate.text);
+    if (text = '') or (Ord(text[1]) <= $7F) then Exit;
+    table := get_emoji_table;
+    if table = nil then Exit;
+    // The page shows the traditional form of what the engine wrote in
+    // simplified characters (cache_visible_candidate_page).
+    if m_config.dictionary_variant = dv_traditional then
+        text := nc_simplified_to_traditional(text);
+    Result := table.lookup(text, nc_emoji_max_version);
+end;
+
+function TncEngine.visible_page_readings(out sources: TArray<Integer>): TncCandidateList;
+var
+    idx, count: Integer;
+begin
+    Result := Copy(m_visible_candidates_cache);
+    sources := Copy(m_visible_candidate_source_indices_cache);
+    if Length(sources) <> Length(Result) then Exit;
+    count := 0;
+    for idx := 0 to High(Result) do
+        if Result[idx].source <> cs_emoji then
+        begin
+            Result[count] := Result[idx];
+            sources[count] := sources[idx];
+            Inc(count);
+        end;
+    SetLength(Result, count);
+    SetLength(sources, count);
 end;
 
 function TncEngine.shape_input_candidates(const kind: TncQuickInputKind;
@@ -11009,7 +11100,8 @@ begin
     if m_page_index = 0 then page := get_candidates else page := m_candidates;
     reading_is_user := False;
     for candidate in page do
-        if (Trim(candidate.comment) = '') and (candidate.source <> cs_quick_input) and
+        if (Trim(candidate.comment) = '') and
+            (not (candidate.source in [cs_quick_input, cs_emoji])) and
             (Trim(candidate.text) <> '') and (Ord(Trim(candidate.text)[1]) > $7F) then
         begin
             if Length(readings) = 0 then reading_is_user := candidate.source = cs_user;
@@ -157526,10 +157618,25 @@ var
             end;
         end;
 
+        // An emoji stands on the page behind its word and is no candidate
+        // (nc_insert_emoji_into_pages): on such a page the selection is the
+        // page's, and the page offset plus the selection is no index of the
+        // candidates.
+        function visible_page_holds_emoji: Boolean;
+        var
+            at: Integer;
+        begin
+            Result := False;
+            for at := 0 to High(m_visible_candidates_cache) do
+                if m_visible_candidates_cache[at].source = cs_emoji then
+                    Exit(True);
+        end;
+
     begin
         normalize_page_and_selection;
         page_size := get_candidate_page_size;
-        if use_visible_selection and visible_selection_cache_is_current then
+        if (use_visible_selection or visible_page_holds_emoji) and
+            visible_selection_cache_is_current then
         begin
             visible_index := m_selected_index;
             if (visible_index >= 0) and
@@ -158340,7 +158447,7 @@ var
                 m_dictionary.is_user_entry(head_key_local, head_text_local));
         end;
     begin
-        if selected.source = cs_wubi then
+        if selected.source in [cs_wubi, cs_emoji] then
         begin
             set_pending_commit(selected.text, '', False, '', False, '', False,
                 False, '', True);
@@ -158715,7 +158822,11 @@ begin
     begin
         if (not m_raw_input_selected) and get_selected_candidate(candidate, True) then
         begin
-            commit_text := nc_select_character_of_text(candidate.text, last_character);
+            // An emoji is one character (a sequence of several code points).
+            if candidate.source = cs_emoji then
+                commit_text := candidate.text
+            else
+                commit_text := nc_select_character_of_text(candidate.text, last_character);
             if commit_text <> '' then
             begin
                 set_pending_commit(commit_text, '', False, '', False, '', False,
@@ -158811,7 +158922,7 @@ begin
                         Exit(True);
                     end;
                     get_selected_candidate(candidate, m_quick_input.kind <> qik_none);
-                    if candidate.source = cs_wubi then
+                    if candidate.source in [cs_wubi, cs_emoji] then
                     begin
                         set_pending_commit(candidate.text + punct_text,
                             '', False, '', False, '', False, False, '', True);
@@ -188841,7 +188952,8 @@ var
             // pinyin, so freeze their entire filtered tail even if sparse.
             if (Length(Result) < visible_page_size) and (count > Length(Result)) and
                 (m_quick_input.kind <> qik_date_alias) and
-                (Length(m_wubi_additions) = 0) and (Length(m_wubi_followers) = 0) then Exit;
+                (Length(m_wubi_additions) = 0) and (Length(m_wubi_followers) = 0) and
+                not emoji_page_wanted then Exit;
             SetLength(pool, count);
             SetLength(sources, count);
             m_long_visible_candidate_pool_cache := pool;
@@ -189010,12 +189122,17 @@ var
         // stale, and the pages rebuilt from the candidates instead leave out
         // a split character that is also one of the syllable's own (藉|e of
         // jie, 洗|an of xian).
+        function split_syllable_word_wanted: Boolean;
+        begin
+            Result := (m_page_index = 0) and (Length(m_split_syllable_word) > 0) and
+                (m_split_syllable_word_key = LowerCase(m_composition_text)) and
+                (m_confirmed_text = '') and is_single_full_syllable_composition;
+        end;
+
         procedure keep_visible_split_syllable_word;
         var word: TncCandidate; idx, source: Integer;
         begin
-            if (m_page_index <> 0) or (Length(m_split_syllable_word) = 0) or
-                (m_split_syllable_word_key <> LowerCase(m_composition_text)) or
-                (m_confirmed_text <> '') or (not is_single_full_syllable_composition) then Exit;
+            if not split_syllable_word_wanted then Exit;
             word := m_split_syllable_word[0];
             source := -1;
             for idx := 0 to High(m_candidates) do
@@ -189030,6 +189147,47 @@ var
             // on the page and in the frozen pool.
             promote_char_lm_candidate(Result, visible_source_indices, word, source,
                 visible_page_size, 0, Min(Length(Result), visible_page_size - 1));
+        end;
+
+        // Emoji after the words that have one ([engine] emoji_candidates,
+        // nc_emoji): two on a page at most, each right after its word. They
+        // go into the frozen pages, not into the candidates, so that paging
+        // shows every candidate once; the candidates an emoji displaces go to
+        // the next page.
+        procedure add_emoji_to_pages;
+        var pool: TncCandidateList; sources: TArray<Integer>; idx, kept_last: Integer;
+        begin
+            if (m_page_index <> 0) or not emoji_page_wanted then Exit;
+            if long_visible_candidate_pool_cache_is_current(visible_page_size) then
+            begin
+                pool := Copy(m_long_visible_candidate_pool_cache);
+                sources := Copy(m_long_visible_candidate_pool_source_indices_cache);
+            end
+            else
+            begin
+                // Nothing beyond this page: freeze_remaining_pages froze
+                // whatever there was.
+                pool := Copy(Result);
+                sources := Copy(visible_source_indices);
+            end;
+            // The split word keeps the last place of the first page
+            // (keep_visible_split_syllable_word) whatever emoji come before.
+            kept_last := -1;
+            if split_syllable_word_wanted then
+                for idx := 0 to Min(High(pool), visible_page_size - 1) do
+                    if (Trim(pool[idx].comment) = '') and
+                        (Trim(pool[idx].text) = m_split_syllable_word[0].text) then
+                        kept_last := idx;
+            if not nc_insert_emoji_into_pages(pool, sources, visible_page_size,
+                emoji_for_candidate, kept_last) then Exit;
+            m_long_visible_candidate_pool_cache := pool;
+            m_long_visible_candidate_pool_source_indices_cache := sources;
+            m_long_visible_candidate_pool_cache_key :=
+                get_long_visible_candidate_pool_cache_key(visible_page_size);
+            m_long_visible_candidate_pool_source_signature := get_candidate_state_signature;
+            m_long_visible_candidate_pool_cache_valid := True;
+            nc_copy_candidate_page(pool, sources, 0, visible_page_size, Result,
+                visible_source_indices);
         end;
     begin
         capture_supported_transition_top_local;
@@ -189297,6 +189455,7 @@ var
                     m_long_visible_candidate_pool_source_indices_cache, 0,
                     visible_page_size, Result, visible_source_indices);
             end;
+            add_emoji_to_pages;
             cache_visible_candidate_page(Result, visible_source_indices, visible_page_size);
         finally
             emitted_visible_texts.Free;
@@ -190862,7 +191021,8 @@ begin
         end
         else
             for idx := 0 to High(m_visible_candidates_cache) do
-                if (Trim(m_visible_candidates_cache[idx].comment) = '') and
+                if (m_visible_candidates_cache[idx].source <> cs_emoji) and
+                    (Trim(m_visible_candidates_cache[idx].comment) = '') and
                     (Trim(m_visible_candidates_cache[idx].text) <> '') and
                     (get_candidate_text_unit_count(Trim(m_visible_candidates_cache[idx].text)) = count) then
                 begin

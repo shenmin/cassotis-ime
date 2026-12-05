@@ -565,6 +565,18 @@ try {
         Write-Host ("Copied the stroke and component table from: " + $lexicon_shape_table)
     }
 
+    # The tables of emoji after words go there too; the option of the emoji
+    # reads them, and without them it shows none.
+    foreach ($emoji_name in @('emoji_sc.txt', 'emoji_tc.txt')) {
+        $lexicon_emoji_table = Join-Path $lexicon_root ('data\generated\' + $emoji_name)
+        if (-not (Test-Path -LiteralPath $lexicon_emoji_table)) {
+            throw ("Emoji table not found: " + $lexicon_emoji_table + ". Update the lexicon " +
+                "(scripts/build_emoji_table.py).")
+        }
+        Copy-Item -LiteralPath $lexicon_emoji_table -Destination (Join-Path $runtime_data_dir $emoji_name) -Force
+        Write-Host ("Copied the emoji table from: " + $lexicon_emoji_table)
+    }
+
     # Setup keeps a development build where it removes the base dictionaries
     # an earlier installer left in a profile.
     Write-CassotisDevDictionaryMarker -DataDir $runtime_data_dir

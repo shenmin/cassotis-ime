@@ -40,8 +40,9 @@ type
     TncFuzzyPinyinRules = set of TncFuzzyPinyinRule;
 
     // cs_wubi: an entry of the Wubi 86 code table (the Wubi/pinyin mixed
-    // scheme); it commits as typed and teaches nothing.
-    TncCandidateSource = (cs_rule, cs_user, cs_quick_input, cs_wubi);
+    // scheme); it commits as typed and teaches nothing. cs_emoji: an emoji
+    // after its word (nc_emoji), the same; the window draws it in colour.
+    TncCandidateSource = (cs_rule, cs_user, cs_quick_input, cs_wubi, cs_emoji);
     TncCandidateDisplayKind = (cdk_default, cdk_lm_compound, cdk_sentence_prefix);
     TncLogLevel = (ll_debug, ll_info, ll_warn, ll_error);
 
@@ -318,6 +319,9 @@ type
         // on the same way three times is offered (nc_typed_memory). Off,
         // nothing is kept and nothing kept is used.
         tab_memory: Boolean;
+        // Emoji after the words that have one (nc_emoji): two on a page at
+        // most.
+        emoji_candidates: Boolean;
     end;
 
 implementation

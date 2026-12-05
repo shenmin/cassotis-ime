@@ -189,6 +189,28 @@ This file lists third-party software/data used by Cassotis IME and the related l
   - The notices are in `third_party/shape_input/NOTICE.txt`, the license of
     chaizi in `third_party/shape_input/CHAIZI-LICENSE.txt`.
 
+## 11) Emoji Tables
+
+- Component: the tables of emoji shown after words
+  (`base_dict\emoji_sc.txt`, `base_dict\emoji_tc.txt`; the option
+  `[engine] emoji_candidates`, off by default), which the lexicon builds
+  (`scripts/build_emoji_table.py` of cassotis-lexicon) and the IME reads only
+  with the option on. Data files shipped beside the program.
+- Source: Unicode Common Locale Data Repository (CLDR), release 49: the
+  Chinese annotations (`common/annotations/zh.xml`, `zh_Hant.xml`,
+  `common/annotationsDerived/zh.xml`, `zh_Hant.xml`) and `emoji-test.txt` of
+  Emoji 18.0. https://cldr.unicode.org/
+- License: Unicode License v3 (Unicode-3.0).
+- Notes:
+  - A word takes the emoji whose Chinese name it is or whose keywords and name
+    both contain it, the most frequent words take those of a list reviewed by
+    hand, and only fully qualified emoji of Emoji 15.1 or earlier are kept,
+    without skin tones or national flags.
+  - The notice is in `third_party/emoji/NOTICE.txt`, the license in
+    `third_party/emoji/UNICODE-LICENSE.txt`.
+  - The emoji are drawn in colour with the system's Segoe UI Emoji font
+    through Direct2D and DirectWrite; no font is shipped.
+
 ## GPL-3.0 Notice
 
 This project is licensed under GPL-3.0. The redistributed third-party items listed above are generally GPL-compatible:

@@ -38,6 +38,7 @@
 | `wubi_mixed` | 五笔混输 | `true` / `false` | `false` | `wubi_mixed=true` | 开启后五笔 86 编码与全拼在同一模式下混打，`pinyin_scheme` 按全拼处理。只用简体：与 `[dictionary]` 的 `variant=traditional` 同时出现时以五笔混输为准、改回简体。也可在“设置 > 常规 > 输入 > 输入方案”中选“五笔混输（86）”。 |
 | `wubi_context_order` | 五笔重码按上下文排序 | `true` / `false` | `true` | `wubi_context_order=false` | 仅在五笔混输下生效：有前文时，语言模型把最合前文的重码排到首位，其余保持码表顺序；关闭后始终按码表顺序。对应设置中“输入方案”右侧的“重码按上下文排序”。 |
 | `tab_memory` | 记住打过的话 | `true` / `false` | `true` | `tab_memory=false` | 打过两次的片段（两三个字和它后面的一个字）记入用户词库并从此计数；同样的前文后面三次以上接同一个字、且占这段前文各种接法的一半以上时，以后打到这里，补全区就提示这个字和照此接下去的内容。只打过一次的内容不写入磁盘（本次开机期间留在内存里，用来认出第二次），字母、数字和标点不记录。关闭后不再记录，也不使用已记录的内容；清空用户词库时一并清除。对应“设置 > 按键 > 一键补全”中的“记住打过的话”。 |
+| `emoji_candidates` | 词后显示表情 | `true` / `false` | `false` | `emoji_candidates=true` | 开启后，有对应表情（emoji）的词在候选页上后面跟着显示它的表情，每页最多两个；一页上只有一个词有表情时，它可以带两个。表情来自 Unicode CLDR 的中文注释，只显示系统表情字体画得出的版本；选中表情只上屏表情本身，不计入学习。简体、繁体都有，五笔码、快捷输入和英文不显示。对应“设置 > 常规 > 输入”中的“词后显示表情”。 |
 | `full_width_mode` | 全角输出模式 | `true` / `false` | `false` | `full_width_mode=false` | 开启后 ASCII 字符映射为全角形式。运行时可按 Shift+Space 切换。 |
 | `punctuation_full_width` | 中文标点风格 | `true` / `false` | `true` | `punctuation_full_width=true` | 开启后标点键按中文习惯输出，半角例外见 `[punctuation]` 段。运行时可按 Ctrl+句号 切换。 |
 | `decimal_period_after_digit` | 连续输入数字后使用小数点 | `true` / `false` | `true` | `decimal_period_after_digit=true` | 中文标点模式下，连续键入数字后紧接着按句号键，输出 `.` 而不是 `。`；不根据光标前已有或粘贴的文本判断，移动光标或输入其他按键后不再转换。设置中选为英文标点时，此选项不可操作，但保留勾选状态。 |
@@ -160,6 +161,7 @@
 | 简体基础词库文件 | `<当前安装版本目录>\base_dict\dict_sc.db` |
 | 繁体基础词库文件 | `<当前安装版本目录>\base_dict\dict_tc.db` |
 | 笔画和拆字表（简/繁） | `<当前安装版本目录>\base_dict\shape_input_sc.txt`、`shape_input_tc.txt` |
+| 表情表（简/繁） | `<当前安装版本目录>\base_dict\emoji_sc.txt`、`emoji_tc.txt` |
 | 用户词库文件 | `%LOCALAPPDATA%\CassotisIme\data\user_dict.db` |
 
 程序目录下没有 `base_dict` 的开发版，以及更早的安装版，使用 `%LOCALAPPDATA%\CassotisIme\data` 下的 `dict_sc.db` 和 `dict_tc.db`。安装新版本后，旧版本留在各账户该目录下的这两个基础词库副本会被删除（`out\rebuild_dict.ps1` 生成的开发词库除外）；用户词库和学习数据不会删除，也不在账户之间共享。
@@ -191,6 +193,7 @@ pinyin_scheme=full-pinyin
 wubi_mixed=false
 wubi_context_order=true
 tab_memory=true
+emoji_candidates=false
 full_width_mode=false
 punctuation_full_width=true
 decimal_period_after_digit=true
