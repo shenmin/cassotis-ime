@@ -602,7 +602,7 @@ resourcestring
     SCheckFullWidthMode = '使用全角输入';
     SCheckAutoEnglish = '识别英文单词，空格直接上屏';
     SAutoEnglishHint = '全拼、半角输入时生效；中文候选的数字编号保持不变。';
-    SCheckEmojiCandidates = '词后显示表情';
+    SCheckEmojiCandidates = '候选中显示 Emoji 表情';
     SEmojiCandidatesHint = '有对应表情（emoji）的词，后面跟着显示表情，每页最多两个；' +
         '选中表情只上屏表情本身。';
     SCheckWubiContextOrder = '重码按上下文排序';
