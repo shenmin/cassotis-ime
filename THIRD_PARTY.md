@@ -160,6 +160,35 @@ This file lists third-party software/data used by Cassotis IME and the related l
     word-code rule.
   - The license text is in `third_party/wubi_haifeng/LICENSE`.
 
+## 10) Stroke And Component Tables
+
+- Component: the tables of characters typed by their strokes or their
+  components after u (`base_dict\shape_input_sc.txt`,
+  `base_dict\shape_input_tc.txt`), which the lexicon builds
+  (`scripts/build_shape_input_table.py` of cassotis-lexicon) and the IME reads
+  only when such keys are typed. Data files shipped beside the program.
+- Sources and licenses:
+  - Wiktionary, Appendix "Stroke orders of CJK Unified Ideographs (YES
+    order)", parts 1 to 4, by Wiktionary contributors: the mainland stroke
+    orders of the simplified table. CC BY-SA 4.0
+    (https://creativecommons.org/licenses/by-sa/4.0/); the adapted orders
+    are available under the same license.
+  - 全字庫 (CNS11643) open data of the Ministry of Digital Affairs, Taiwan,
+    release 20261028: the stroke orders of the traditional table. 政府資料開放
+    授權條款第1版 (Open Government Data License, version 1.0,
+    https://data.gov.tw/license).
+  - kfcd/chaizi (漢語拆字字典), commit e177ab5: decompositions. CC BY 3.0
+    (https://creativecommons.org/licenses/by/3.0/).
+  - BabelStone IDS (`IDS.TXT`, 2025-06-27, Andrew West): decompositions and
+    the orders of characters composed from their parts; the author claims no
+    copyright in them.
+- Notes:
+  - Stroke symbols are reduced to the five classes of the GB stroke order
+    standard (horizontal, vertical, left-falling, dot, turning), and a
+    decomposition is kept only where every component has a reading.
+  - The notices are in `third_party/shape_input/NOTICE.txt`, the license of
+    chaizi in `third_party/shape_input/CHAIZI-LICENSE.txt`.
+
 ## GPL-3.0 Notice
 
 This project is licensed under GPL-3.0. The redistributed third-party items listed above are generally GPL-compatible:
@@ -169,6 +198,10 @@ This project is licensed under GPL-3.0. The redistributed third-party items list
 - 12Dicts English word-list data (public domain)
 - OpenCC character tables (Apache License 2.0, compatible with GPL-3.0)
 - SUN Haifeng's Wubi 86 tables (BSD 3-Clause)
+- The stroke and component tables, data files beside the program: Wiktionary's
+  stroke orders (CC BY-SA 4.0, one-way compatible with GPL-3.0), CNS11643 open
+  data (Open Government Data License 1.0), chaizi (CC BY 3.0), BabelStone IDS
+  (no rights claimed)
 
 nc-GPT's training code and Qwen3.5-9B-Base were used only to train the
 character language model and are not redistributed.

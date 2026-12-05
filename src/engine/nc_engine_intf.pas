@@ -16,6 +16,7 @@ uses
     nc_quick_input,
     nc_address_input,
     nc_wubi_table,
+    nc_shape_input,
     nc_wubi_input,
     nc_english_input,
     nc_candidate_presentation,
@@ -689,6 +690,10 @@ type
         // the composition when a Wubi commit comes from the key after a code.
         m_wubi_table: TncWubiTable;
         m_wubi_table_tried: Boolean;
+        // The stroke and component tables of u (shared, not owned), one a
+        // variant, read when first asked for.
+        m_shape_tables: array[TncDictionaryVariant] of TncShapeTable;
+        m_shape_tables_tried: array[TncDictionaryVariant] of Boolean;
         m_wubi_page: Boolean;
         m_wubi_code: string;
         m_wubi_additions: TncCandidateList;
@@ -1308,7 +1313,10 @@ type
             const secondary_candidates: TncCandidateList; const max_candidates: Integer): TncCandidateList;
         procedure build_candidates;
         function build_quick_input_candidates: Boolean;
+        function shape_input_candidates(const kind: TncQuickInputKind;
+            const keys: string): TncCandidateList;
         function get_wubi_table: TncWubiTable;
+        function get_shape_table: TncShapeTable;
         function wubi_active: Boolean;
         function get_wubi_code: string;
         function wubi_code_candidates(const code: string; const with_hints: Boolean): TncCandidateList;
@@ -1461,6 +1469,9 @@ type
         // The Wubi 86 code table of the mixed scheme, instead of the one beside
         // the base dictionaries (tests); not owned.
         procedure set_wubi_table(const table: TncWubiTable);
+        // The stroke and component table of a variant, instead of the one
+        // beside the base dictionaries (tests); not owned.
+        procedure set_shape_table(const variant: TncDictionaryVariant; const table: TncShapeTable);
         // The Wubi codes that type a text in the mixed scheme ('' outside it,
         // and for a text the table does not hold): a character's full code,
         // after its shortest code where that is shorter; a word's code where
@@ -10089,7 +10100,7 @@ begin
                 m_config.pinyin_input_scheme, m_quick_input.explicit_entry);
     end;
     m_quick_input.explicit_mode := m_quick_input.explicit_entry and
-        (kind in [qik_symbols, qik_number, qik_symbol_prefix]);
+        (kind in [qik_symbols, qik_number, qik_symbol_prefix, qik_strokes, qik_components]);
     if kind = qik_address then
     begin
         m_composition_text := m_composition_display_text;
@@ -10109,7 +10120,8 @@ begin
     end;
     // Entering an address clears pinyin's completion: Tab must not commit it.
     if m_quick_input.exclusive or
-        (kind in [qik_symbols, qik_number, qik_symbol_prefix, qik_address]) then
+        (kind in [qik_symbols, qik_number, qik_symbol_prefix, qik_address, qik_strokes,
+        qik_components]) then
     begin
         clear_keystroke_decode_state;
         clear_one_key_completion;
@@ -10119,9 +10131,12 @@ begin
     if kind = qik_address then
         m_quick_input.generated := nc_quick_address_candidates(
             m_composition_display_text, address_completions)
+    else if kind in [qik_strokes, qik_components] then
+        m_quick_input.generated := shape_input_candidates(kind,
+            nc_quick_input_command(m_composition_display_text))
     else if kind <> qik_none then
         m_quick_input.generated := nc_quick_input_candidates(m_composition_display_text,
-            m_config.dictionary_variant = dv_traditional, Now);
+            m_config.dictionary_variant = dv_traditional, Now, is_shuangpin_input);
     // Aliases only decorate the final ordinary pool. They never replace the
     // normal lookup, learning, ranking or completion pipeline.
     Result := m_quick_input.exclusive;
@@ -10164,6 +10179,44 @@ procedure TncEngine.set_wubi_table(const table: TncWubiTable);
 begin
     m_wubi_table := table;
     m_wubi_table_tried := True;
+end;
+
+function TncEngine.get_shape_table: TncShapeTable;
+var
+    variant: TncDictionaryVariant;
+begin
+    variant := m_config.dictionary_variant;
+    if (m_shape_tables[variant] = nil) and (not m_shape_tables_tried[variant]) then
+    begin
+        m_shape_tables_tried[variant] := True;
+        m_shape_tables[variant] := nc_shape_shared_table(
+            get_default_shape_table_path(variant = dv_traditional));
+    end;
+    Result := m_shape_tables[variant];
+end;
+
+procedure TncEngine.set_shape_table(const variant: TncDictionaryVariant;
+    const table: TncShapeTable);
+begin
+    m_shape_tables[variant] := table;
+    m_shape_tables_tried[variant] := True;
+end;
+
+function TncEngine.shape_input_candidates(const kind: TncQuickInputKind;
+    const keys: string): TncCandidateList;
+var
+    table: TncShapeTable;
+begin
+    // A character by its strokes (u and h s p n z) or by the readings of its
+    // components (u niu niu niu); nothing without the table, and the page
+    // then shows the keys as typed, as for any quick input without a match.
+    Result := nil;
+    table := get_shape_table;
+    if table = nil then Exit;
+    if kind = qik_strokes then
+        Result := table.candidates(table.stroke_matches(keys, c_shape_candidate_limit))
+    else
+        Result := table.candidates(table.component_matches(keys, c_shape_candidate_limit));
 end;
 
 function TncEngine.wubi_active: Boolean;
@@ -10885,7 +10938,8 @@ begin
     m_raw_input_debug := '';
     if (not m_config.auto_english) or (m_config.input_mode <> im_chinese) or
         m_config.full_width_mode or is_shuangpin_input or
-        (m_quick_input.kind <> qik_none) or (m_wubi_code <> '') then Exit;
+        not (m_quick_input.kind in [qik_none, qik_strokes, qik_components]) or
+        (m_wubi_code <> '') then Exit;
     raw := get_composition_text;
     if (Length(raw) < 2) or (Length(raw) > 32) then Exit;
     for ch in raw do
@@ -10908,6 +10962,27 @@ begin
     capital := raw <> key;
     learned := (m_dictionary <> nil) and
         SameText(m_dictionary.get_raw_input_choice(key), raw);
+    if m_quick_input.kind in [qik_strokes, qik_components] then
+    begin
+        // Letters after u are strokes or components (uhs, uniuniu). The page
+        // holds the characters they spell: the letters go first only where
+        // these very letters are a word (a frequent one or one of the English
+        // dictionary: up, use, user), have a capital after the u or were the
+        // last choice, and are not shown otherwise. Neither letters selected
+        // at an earlier key (uy, then uyuyang for 鲜; uh, then uhs for 十)
+        // nor a plausible spelling counts here, and Shift+U asked for the
+        // command itself.
+        state := 'none';
+        if (not m_quick_input.explicit_entry) and
+            (capital or learned or (evidence.listed and
+            ((evidence.band <= 1) or evidence.dictionary))) then
+            offer(True);
+        if m_raw_input_selected then m_raw_input_sticky := key;
+        if m_config.debug_mode or nc_english_trace then
+            m_raw_input_debug := Format('[english state=%s shape=1 listed=%d learned=%d capital=%d]',
+                [state, Ord(evidence.listed), Ord(learned), Ord(capital)]);
+        Exit;
+    end;
     // One pinyin syllable, complete or still being typed (he, long; to, we).
     one_syllable := nc_is_pinyin_syllable_prefix(key);
     // Something has to say that these letters may be wanted as typed.
@@ -11067,7 +11142,7 @@ begin
     // input already chosen there is no such single input.
     if (m_dictionary = nil) or (m_confirmed_text <> '') or
         (not m_config.auto_english) or is_shuangpin_input or
-        (m_quick_input.kind <> qik_none) then Exit;
+        not (m_quick_input.kind in [qik_none, qik_strokes, qik_components]) then Exit;
     raw := get_composition_text;
     if (Length(raw) < 2) or (Length(raw) > 32) then Exit;
     for ch in raw do
@@ -11110,8 +11185,13 @@ begin
     m_raw_input_debug := '';
     if build_quick_input_candidates then
     begin
-        // No slot here, and nothing to remember for the next key.
-        set_raw_input_selected_by_user(False);
+        // No slot here, and nothing to remember for the next key; but letters
+        // after u that spell an English word (up, user) keep the slot before
+        // the strokes and components they also spell.
+        if m_quick_input.kind in [qik_strokes, qik_components] then
+            refresh_raw_input_candidate
+        else
+            set_raw_input_selected_by_user(False);
         try_refresh_custom_phrase;
         Exit;
     end;
@@ -158272,6 +158352,9 @@ var
             if (m_quick_input.kind = qik_symbols) and
                 (nc_quick_input_command(m_composition_display_text) = '') then
             begin
+                // The entries of strokes and components only say how to
+                // type them: the menu stays as it is.
+                if nc_quick_input_menu_hint(selected.text) then Exit(True);
                 m_composition_display_text := selected.text;
                 m_composition_text := selected.text;
                 build_candidates;

@@ -553,6 +553,18 @@ try {
     Copy-Item -LiteralPath $lexicon_wubi_table -Destination (Join-Path $runtime_data_dir 'wubi86_table.txt') -Force
     Write-Host ("Copied the Wubi table from: " + $lexicon_wubi_table)
 
+    # The tables of characters typed by their strokes or components after u
+    # go there too; without them those keys show only themselves.
+    foreach ($shape_name in @('shape_input_sc.txt', 'shape_input_tc.txt')) {
+        $lexicon_shape_table = Join-Path $lexicon_root ('data\generated\' + $shape_name)
+        if (-not (Test-Path -LiteralPath $lexicon_shape_table)) {
+            throw ("Stroke and component table not found: " + $lexicon_shape_table + ". Update the lexicon " +
+                "(scripts/build_shape_input_table.py).")
+        }
+        Copy-Item -LiteralPath $lexicon_shape_table -Destination (Join-Path $runtime_data_dir $shape_name) -Force
+        Write-Host ("Copied the stroke and component table from: " + $lexicon_shape_table)
+    }
+
     # Setup keeps a development build where it removes the base dictionaries
     # an earlier installer left in a profile.
     Write-CassotisDevDictionaryMarker -DataDir $runtime_data_dir

@@ -159,6 +159,7 @@ Installed base dictionaries ship with each runtime version and are read-only for
 | --- | --- |
 | Simplified base dictionary file | `<current installed runtime>\base_dict\dict_sc.db` |
 | Traditional base dictionary file | `<current installed runtime>\base_dict\dict_tc.db` |
+| Stroke and component tables (simplified / traditional) | `<current installed runtime>\base_dict\shape_input_sc.txt`, `shape_input_tc.txt` |
 | User dictionary file | `%LOCALAPPDATA%\CassotisIme\data\user_dict.db` |
 
 Development builds, which have no `base_dict` beside the program, and earlier installed versions use `dict_sc.db` and `dict_tc.db` under `%LOCALAPPDATA%\CassotisIme\data`. Once a new version is installed, the copies of these two base dictionaries that earlier versions left there in each account are removed (except development dictionaries built by `out\rebuild_dict.ps1`); user dictionaries and learned data are neither removed nor shared between accounts.

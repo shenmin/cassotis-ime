@@ -55,6 +55,10 @@ function get_default_dictionary_path_traditional: string;
 // The Wubi 86 code table of the Wubi/pinyin mixed scheme, beside the base
 // dictionaries (the lexicon's data/generated/wubi86_table.txt).
 function get_default_wubi_table_path: string;
+// The tables of characters typed by their strokes or components after u,
+// beside the base dictionaries (the lexicon's data/generated/
+// shape_input_{sc,tc}.txt).
+function get_default_shape_table_path(const traditional: Boolean): string;
 // The mixed scheme types full pinyin and only simplified Chinese: a
 // configuration that has it on together with another pinyin scheme or the
 // traditional variant gets full pinyin and the simplified variant.
@@ -1655,6 +1659,16 @@ function get_default_wubi_table_path: string;
 begin
     Result := nc_select_base_dictionary_path(get_module_directory,
         get_runtime_data_directory, 'wubi86_table.txt');
+end;
+
+function get_default_shape_table_path(const traditional: Boolean): string;
+begin
+    if traditional then
+        Result := nc_select_base_dictionary_path(get_module_directory,
+            get_runtime_data_directory, 'shape_input_tc.txt')
+    else
+        Result := nc_select_base_dictionary_path(get_module_directory,
+            get_runtime_data_directory, 'shape_input_sc.txt');
 end;
 
 procedure nc_normalize_wubi_mixed_config(var config: TncEngineConfig);

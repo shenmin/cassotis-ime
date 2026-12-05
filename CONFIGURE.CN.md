@@ -159,6 +159,7 @@
 | --- | --- |
 | 简体基础词库文件 | `<当前安装版本目录>\base_dict\dict_sc.db` |
 | 繁体基础词库文件 | `<当前安装版本目录>\base_dict\dict_tc.db` |
+| 笔画和拆字表（简/繁） | `<当前安装版本目录>\base_dict\shape_input_sc.txt`、`shape_input_tc.txt` |
 | 用户词库文件 | `%LOCALAPPDATA%\CassotisIme\data\user_dict.db` |
 
 程序目录下没有 `base_dict` 的开发版，以及更早的安装版，使用 `%LOCALAPPDATA%\CassotisIme\data` 下的 `dict_sc.db` 和 `dict_tc.db`。安装新版本后，旧版本留在各账户该目录下的这两个基础词库副本会被删除（`out\rebuild_dict.ps1` 生成的开发词库除外）；用户词库和学习数据不会删除，也不在账户之间共享。

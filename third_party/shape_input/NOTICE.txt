@@ -1,0 +1,37 @@
+Stroke and component tables (base_dict\shape_input_sc.txt, shape_input_tc.txt)
+
+The tables of characters typed by their strokes or their components after u
+are built by the Cassotis lexicon (scripts/build_shape_input_table.py) from
+the following sources. They were changed: stroke symbols are reduced to the
+five classes of the GB stroke order standard, decompositions are kept only
+where every component has a reading, and the lexicon's own characters,
+readings and weights are added.
+
+1. Wiktionary, "Appendix:Stroke orders of CJK Unified Ideographs (YES order)",
+   parts 1 to 4 (revisions 80463142, 86791900, 86791907 and 86791917),
+   by Wiktionary contributors.
+   https://en.wiktionary.org/wiki/Appendix:Stroke_orders_of_CJK_Unified_Ideographs_(YES_order)
+   License: Creative Commons Attribution-ShareAlike 4.0 International
+   (CC BY-SA 4.0), https://creativecommons.org/licenses/by-sa/4.0/
+   The stroke orders of the simplified table are adapted from it and are
+   available under the same license.
+
+2. 全字庫 (CNS11643 中文標準交換碼全字庫) open data, release 20261028:
+   Properties.zip (CNS_strokes_sequence.txt) and MapingTables.zip.
+   https://www.cns11643.gov.tw/
+   本表的繁體筆畫使用數位發展部「全字庫」開放資料（2026年，版本 20261028）之
+   筆順屬性與 Unicode 對照表，依政府資料開放授權條款第1版利用。
+   License: 政府資料開放授權條款第1版 (Open Government Data License,
+   version 1.0), https://data.gov.tw/license
+
+3. kfcd/chaizi, 漢語拆字字典 (chaizi-jt.txt, chaizi-ft.txt), commit
+   e177ab54ce4edf255315a60593ffecbd8167e96b, by kfcd (開放詞典).
+   https://github.com/kfcd/chaizi
+   License: Creative Commons Attribution 3.0 (CC BY 3.0),
+   https://creativecommons.org/licenses/by/3.0/ (CHAIZI-LICENSE.txt)
+
+4. BabelStone, Ideographic Description Sequences for CJK Unified Ideographs
+   (IDS.TXT, 2025-06-27), by Andrew West.
+   https://www.babelstone.co.uk/CJK/IDS.HTML
+   The author states that ideographic description sequences are facts not
+   eligible for copyright and waives any claim to the file's format.
