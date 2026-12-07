@@ -77,7 +77,12 @@ type
         // (text_misreads_typed_syllables) is no draft, and a correction that
         // does keeps the draft. Ablated, neither is checked, as before
         // 2026-12-02.
-        la_short_phrase_reading);
+        la_short_phrase_reading,
+        // The long choice and the long repair do not put a word that ends in
+        // a modal particle inside the text in the place of a commoner word
+        // (long_puts_particle_mid_text). Ablated, the tree's choice and the
+        // repair's gate decide alone, as before 2026-12-07.
+        la_long_mid_particle);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -94,7 +99,7 @@ const
         'short_phrase', 'short_phrase_draft', 'repair_gate', 'short_phrase_rare_entry',
         'tab_typed_reading', 'tab_context', 'tab_partial_syllable', 'tab_memory',
         'tab_short_next', 'tab_model_over_dictionary', 'tab_hidden_hint',
-        'tab_carry_yield', 'short_phrase_reading');
+        'tab_carry_yield', 'short_phrase_reading', 'long_mid_particle');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

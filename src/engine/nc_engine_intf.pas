@@ -1129,6 +1129,9 @@ type
         function apply_char_lm_long_top(var candidates: TncCandidateList;
             var source_indices: TArray<Integer>; const expected_units: Integer;
             const page_size: Integer): Boolean;
+        function long_mid_particle_gap(const first, choice: string;
+            out first_word, choice_word: string): Integer;
+        function long_puts_particle_mid_text(const first, choice, stage: string): Boolean;
         function apply_char_lm_short_top(var candidates: TncCandidateList;
             var source_indices: TArray<Integer>; const context, query: string;
             const page_size: Integer): Boolean;
@@ -139882,11 +139885,59 @@ begin
     promote_in(candidates, source_indices, True);
 end;
 
+// nc_mid_particle_word_gap over the dictionary's general and conversation
+// frequencies.
+function TncEngine.long_mid_particle_gap(const first, choice: string;
+    out first_word, choice_word: string): Integer;
+begin
+    Result := -1;
+    first_word := '';
+    choice_word := '';
+    if m_dictionary = nil then
+        Exit;
+    Result := nc_mid_particle_word_gap(first, choice,
+        function(const text: string): Integer
+        begin
+            Result := m_dictionary.get_word_frequency_score(text);
+        end,
+        function(const text: string): Integer
+        begin
+            Result := m_dictionary.get_conversation_frequency_score(text);
+        end, first_word, choice_word);
+end;
+
+// The long choice and the long repair do not put a word that ends in a modal
+// particle (有呀, 付吧) where the text goes on after it in the place of a
+// word that does not, which the general text writes as often or more and
+// conversation as often or more (2026-12-07: 有呀, kept at a weight of 1, for
+// the name 优雅 in 优雅继续解释说; 85 occurrences against 31,572, in
+// conversation 1,596 against 3,395. The choice took 有呀 by the LM's start of
+// a text, 3.1 nats above, and by the word's coverage, and the repair by its
+// gate. A word that ends an utterance seldom stands inside one).
+function TncEngine.long_puts_particle_mid_text(const first, choice, stage: string): Boolean;
+const
+    // The general text writes the choice's word no more often.
+    c_long_mid_particle_floor = 0;
+var
+    gap: Integer;
+    first_word, choice_word: string;
+begin
+    Result := False;
+    if (first = choice) or nc_long_ablated(la_long_mid_particle) then
+        Exit;
+    gap := long_mid_particle_gap(first, choice, first_word, choice_word);
+    Result := gap >= c_long_mid_particle_floor;
+    if Result and Assigned(nc_char_lm_long_trace) then
+        nc_char_lm_long_trace(stage + #9 + first + #9 + choice + #9 + first_word + #9 +
+            choice_word + #9 + IntToStr(gap));
+end;
+
 function TncEngine.apply_char_lm_long_top(var candidates: TncCandidateList;
     var source_indices: TArray<Integer>; const expected_units: Integer;
     const page_size: Integer): Boolean;
 var
     pool: TArray<TncCharLmLongCandidate>;
+    frequency: TncWordFrequencyLookup;
     chosen, second: string;
     idx: Integer;
 
@@ -139921,15 +139972,18 @@ begin
             if pool[idx].has_evidence then
                 pool[idx].evidence := m_char_lm_long_pool_evidence[idx];
         end;
-        if not nc_char_lm_choose_long(m_char_lm, '', pool, candidates[0].text,
-            expected_units, chosen, second,
-            function(const text: string): Integer
+        frequency := function(const text: string): Integer
             begin
                 Result := 0;
                 if m_dictionary <> nil then
                     Result := m_dictionary.get_word_frequency_score(text);
-            end) then
+            end;
+        if not nc_char_lm_choose_long(m_char_lm, '', pool, candidates[0].text,
+            expected_units, chosen, second, frequency) then
             Exit;
+        if (chosen <> Trim(candidates[0].text)) and
+            long_puts_particle_mid_text(Trim(candidates[0].text), chosen, 'LONG_KEEP') then
+            chosen := Trim(candidates[0].text);
         // The final pool can hold complete paths the visible merge left out.
         if chosen <> Trim(candidates[0].text) then
         begin
@@ -140808,7 +140862,8 @@ var
             features[10 + c_long_repair_gate_evidence_count + i] := text_evidence[i];
         end;
         features[10 + 2 * c_long_repair_gate_evidence_count] := Ord(pass_no = 2);
-        if nc_long_repair_gate_score(features) >= c_long_repair_gate_threshold then
+        if (nc_long_repair_gate_score(features) >= c_long_repair_gate_threshold) and
+            not long_puts_particle_mid_text(draft, texts[top], 'REPAIR_KEEP') then
             Result := texts[top];
     end;
     // The correction of the draft, or the draft itself. A text the first pass
