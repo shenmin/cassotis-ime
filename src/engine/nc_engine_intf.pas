@@ -1127,8 +1127,8 @@ type
             const source, page_size: Integer; const complete_units: Integer = 0;
             const position: Integer = 0);
         function apply_char_lm_long_top(var candidates: TncCandidateList;
-            var source_indices: TArray<Integer>; const expected_units: Integer;
-            const page_size: Integer): Boolean;
+            var source_indices: TArray<Integer>; const context: string;
+            const expected_units, page_size: Integer): Boolean;
         function long_mid_particle_gap(const first, choice: string;
             out first_word, choice_word: string): Integer;
         function long_puts_particle_mid_text(const first, choice, stage: string): Boolean;
@@ -1157,7 +1157,8 @@ type
         procedure normalize_page_and_selection;
         function move_candidate_page(const direction: Integer): Boolean;
         procedure apply_visible_local_repair(var candidates: TncCandidateList;
-            var source_indices: TArray<Integer>; const expected_units: Integer);
+            var source_indices: TArray<Integer>; const lm_context: string;
+            const expected_units: Integer);
         function apply_short_phrase_lm(var candidates: TncCandidateList;
             var source_indices: TArray<Integer>; const query: string;
             const syllables: TncPinyinParseResult; const page_size: Integer): Boolean;
@@ -139933,12 +139934,12 @@ begin
 end;
 
 function TncEngine.apply_char_lm_long_top(var candidates: TncCandidateList;
-    var source_indices: TArray<Integer>; const expected_units: Integer;
-    const page_size: Integer): Boolean;
+    var source_indices: TArray<Integer>; const context: string;
+    const expected_units, page_size: Integer): Boolean;
 var
     pool: TArray<TncCharLmLongCandidate>;
     frequency: TncWordFrequencyLookup;
-    chosen, second: string;
+    chosen, second, long_context: string;
     idx: Integer;
 
     function pool_index_of(const text: string): Integer;
@@ -139978,7 +139979,13 @@ begin
                 if m_dictionary <> nil then
                     Result := m_dictionary.get_word_frequency_score(text);
             end;
-        if not nc_char_lm_choose_long(m_char_lm, '', pool, candidates[0].text,
+        // A composition that goes on from text typed before it, a commit of
+        // the same sentence above all, reads that text: without it the first
+        // characters of such an input are chosen as the beginning of a text.
+        long_context := Trim(context);
+        if nc_long_ablated(la_long_context) then
+            long_context := '';
+        if not nc_char_lm_choose_long(m_char_lm, long_context, pool, candidates[0].text,
             expected_units, chosen, second, frequency) then
             Exit;
         if (chosen <> Trim(candidates[0].text)) and
@@ -140022,17 +140029,21 @@ const
     // Word frequency scores are 100 * log10(1 + occurrences): 100 apart is
     // ten times as often.
     c_short_word_frequency_floor = 100;
+    // A text's character n-gram score where the dictionary has no table: an
+    // unknown character's, as the promotion residual scored such a text.
+    c_unknown_char_ngram = -30000;
 var
     choices: TArray<TncCharLmShortCandidate>;
     choice: TncCharLmShortCandidate;
     text: string;
     idx, other, best, second, second_source: Integer;
     value, second_value: TncCandidate;
+    ngram_texts: TArray<string>;
+    ngram_scores: TArray<Integer>;
 begin
     Result := False;
-    // Without left context the short promotion table has already ordered
-    // the exact entries, and the choice then works from each word's score at
-    // the start of a text.
+    // Without left context the choice works from each word's score at the
+    // start of a text.
     if (not m_char_lm_short_enabled) or (m_char_lm = nil) or
         ((Trim(context) = '') and nc_long_ablated(la_short_empty_context)) or
         (Length(candidates) < 2) or (Length(candidates) <> Length(source_indices)) or
@@ -140084,6 +140095,16 @@ begin
         choice.word_frequency := m_dictionary.get_word_frequency_score(text);
         choices := choices + [choice];
     end;
+    SetLength(ngram_texts, Length(choices));
+    for idx := 0 to High(choices) do
+        ngram_texts[idx] := choices[idx].text;
+    if (Length(choices) >= 2) and get_cached_char_lm_scores(ngram_texts, ngram_scores, clsm_full, '') and
+        (Length(ngram_scores) = Length(choices)) then
+        for idx := 0 to High(choices) do
+            choices[idx].char_ngram := ngram_scores[idx]
+    else
+        for idx := 0 to High(choices) do
+            choices[idx].char_ngram := c_unknown_char_ngram;
     // Only reorder within the group when the visible top belongs to it.
     if (Length(choices) < 2) or (choices[0].position <> 0) or
         not nc_char_lm_choose_short(m_char_lm, context, choices, best, second) or
@@ -140656,9 +140677,11 @@ begin
 end;
 
 procedure TncEngine.apply_visible_local_repair(var candidates: TncCandidateList;
-    var source_indices: TArray<Integer>; const expected_units: Integer);
+    var source_indices: TArray<Integer>; const lm_context: string;
+    const expected_units: Integer);
 var
     text, path, key, segment, replacement, original_path: string;
+    repair_lm_context: string;
     aligned_pinyin, repair_query, repair_context: string;
     minimum_word_ratio: Double;
     index, existing, saved_source, position, unit_index: Integer;
@@ -140789,7 +140812,8 @@ var
             nc_char_lm_long_trace('REPAIR_P'#9 + IntToStr(pass_no) + #9 + draft + #9 +
                 IntToStr(Length(texts) - 1));
         if (Length(texts) < 2) or
-            (m_char_lm.score_texts('', texts, Length(texts), 0, scores) <> Length(texts)) then
+            (m_char_lm.score_texts(repair_lm_context, texts, Length(texts), 0, scores) <>
+            Length(texts)) then
             Exit;
         // Every weighed text, for refitting the gate
         // (tools/train_long_repair_gate_gbdt.py).
@@ -140975,7 +140999,12 @@ begin
     end
     else
         repair_context := m_left_context;
-    key := m_composition_text + #0 + m_last_lookup_key + #0 + repair_context;
+    // The shared LM weighs a rewrite after the text the long choice read.
+    repair_lm_context := '';
+    if not nc_long_ablated(la_long_context) and not nc_long_ablated(la_repair_lm_context) then
+        repair_lm_context := Trim(lm_context);
+    key := m_composition_text + #0 + m_last_lookup_key + #0 + repair_context + #0 +
+        repair_lm_context;
     text := '';
     if (key = m_local_repair_query_key) and (m_local_repair_text <> '') and
         ((candidates[0].text = m_local_repair_draft) or
@@ -162070,20 +162099,22 @@ var
                 (candidate_value.dict_weight >= c_min_supported_exact_dict_weight);
         end;
 
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
         { Among the top exact words of a short query, with no context, user
-          word or earlier choice to decide, the dictionary can name one to put
-          above the first (dict_base_short_promotion). That table is the
-          residual model's choices, written by a build of this unit with
-          NC_SHORT_PROMOTION_BUILDER, in which the model itself decides. A row
-          holds for the words and weights it was decided among and no others. }
+          word or earlier choice to decide, the residual model names one to put
+          above the first; the promotion builder writes its choices into the
+          dictionary (dict_base_short_promotion), which the Linux and macOS
+          ports read. The runtime does not ask: its residual read the place and
+          the number of the words it chose among, so a word that did not win
+          could change the choice (section 29 of
+          tools/MODEL_CONSOLIDATION_EXECUTION.md), and the short-word tree reads
+          the dictionary's character n-gram score the residual was built on. }
         procedure apply_short_nocontext_reranker_local;
         const
             // The choice is made among this many top exact words.
             c_candidate_limit = 3;
-{$IFDEF NC_SHORT_PROMOTION_BUILDER}
             c_weak_residual_score_margin = 20000000;
             c_weak_residual_min_full_lm_gain = 600;
-{$ENDIF}
         var
             context_value_local: string;
             candidate_texts_local: TArray<string>;
@@ -162099,7 +162130,6 @@ var
             lead_local: Integer;
             candidates_local: string;
             rank_item_local: TShortExactRankItem;
-{$IFDEF NC_SHORT_PROMOTION_BUILDER}
             candidate_full_lm_scores_local: TArray<Integer>;
             candidate_suffix_lm_scores_local: TArray<Integer>;
             best_full_lm_local: Integer;
@@ -162107,10 +162137,6 @@ var
             best_score_local: Int64;
             candidate_score_local: Int64;
             features_local: TncShortNoContextFeatures;
-{$ELSE}
-            promoted_text_local: string;
-            row_candidates_local: string;
-{$ENDIF}
 
             function effective_left_context_local: string;
             begin
@@ -162127,7 +162153,6 @@ var
                 Result := context_model_tail(Result);
             end;
 
-{$IFDEF NC_SHORT_PROMOTION_BUILDER}
             procedure build_features_local(const candidate_index_local: Integer;
                 out output_local: TncShortNoContextFeatures);
             var
@@ -162255,7 +162280,6 @@ var
                     (baseline_units_local[0] = challenger_units_local[0]) and
                     is_common_surname_text(baseline_units_local[0]);
             end;
-{$ENDIF}
 
         begin
             short_nocontext_promoted_exact_text := '';
@@ -162265,7 +162289,6 @@ var
             m_debug_short_promotion_text := '';
             m_debug_short_promotion_lead := 0;
             m_debug_short_promotion_candidates := '';
-            if nc_long_ablated(la_short_nocontext) then Exit;
             if (m_dictionary = nil) or has_user_exact or
                 (expected_units < 2) or (expected_units > 4) or
                 (Length(syllables) <> expected_units) or
@@ -162352,7 +162375,6 @@ var
                         candidate_texts_local[candidate_idx_local] + ':' +
                         IntToStr(candidate_weights_local[candidate_idx_local]);
                 end;
-{$IFDEF NC_SHORT_PROMOTION_BUILDER}
                 Assert(c_short_nocontext_max_candidate_rank = c_candidate_limit);
                 if (not get_cached_char_lm_scores(candidate_texts_local,
                     candidate_full_lm_scores_local, clsm_full, '')) or
@@ -162427,29 +162449,6 @@ var
                 lead_local := EnsureRange(
                     (best_score_local - c_short_nocontext_promotion_threshold)
                     div 100000, Low(Integer), High(Integer));
-{$ELSE}
-                if (not m_dictionary.lookup_short_promotion(normalized_pinyin,
-                    candidate_texts_local[0], promoted_text_local,
-                    row_candidates_local, lead_local)) or
-                    (row_candidates_local <> candidates_local) then
-                begin
-                    Exit;
-                end;
-                best_idx_local := 0;
-                for candidate_idx_local := 1 to High(candidate_texts_local) do
-                begin
-                    if candidate_texts_local[candidate_idx_local] =
-                        promoted_text_local then
-                    begin
-                        best_idx_local := candidate_idx_local;
-                        Break;
-                    end;
-                end;
-                if best_idx_local = 0 then
-                begin
-                    Exit;
-                end;
-{$ENDIF}
 
                 short_nocontext_promoted_exact_text :=
                     candidate_texts_local[best_idx_local];
@@ -162468,6 +162467,7 @@ var
                 seen_texts_local.Free;
             end;
         end;
+{$ENDIF}
 
         function try_get_closed_particle_combo_candidate_local(
             out out_candidate: TncCandidate): Boolean;
@@ -164310,14 +164310,16 @@ var
 
             sort_short_exact_rank_items_local;
             note_short_exact_phase_local('sort');
-            { Keep dictionary weight as the baseline, then allow the dedicated
-              residual model to correct high-confidence no-context errors. }
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
+            { The promotion builder: the residual model's choice above the
+              dictionary weight's. The runtime leaves it to the short-word tree. }
             apply_short_nocontext_reranker_local;
             if short_nocontext_promoted_exact_text <> '' then
             begin
                 sort_short_exact_rank_items_local;
             end;
             note_short_exact_phase_local('nocontext');
+{$ENDIF}
             if apply_document_context_exact_reranker_local then
             begin
                 sort_short_exact_rank_items_local;
@@ -189418,27 +189420,30 @@ var
                 build_visible_long_sentence_candidate_pool_local;
             end;
             add_decreasing_sentence_prefixes_local;
+            // The text before the input, as the shared LM reads it for the
+            // short-word and the long choice.
+            if m_segment_left_context <> '' then
+                char_lm_context := m_segment_left_context
+            else if m_external_left_context <> '' then
+                char_lm_context := m_external_left_context
+            else
+                char_lm_context := m_left_context;
             if (m_page_index = 0) and (not m_candidate_navigation_started) and
                 (expected_units >= 2) and (expected_units <= 4) and
                 (not is_fuzzy_pinyin_active) then
             begin
                 short_context_swapped := False;
-                if m_segment_left_context <> '' then
-                    char_lm_context := m_segment_left_context
-                else if m_external_left_context <> '' then
-                    char_lm_context := m_external_left_context
-                else
-                    char_lm_context := m_left_context;
                 // A promotion freezes later pages.
                 if apply_char_lm_short_top(Result, visible_source_indices,
                     char_lm_context, normalized_pinyin, visible_page_size) then
                     short_context_swapped := True;
             end;
-            if apply_char_lm_long_top(Result, visible_source_indices, expected_units,
-                visible_page_size) then
+            if apply_char_lm_long_top(Result, visible_source_indices, char_lm_context,
+                expected_units, visible_page_size) then
                 short_context_swapped := True;
             // The pinyin-conditioned LM repairs the settled top1.
-            apply_visible_local_repair(Result, visible_source_indices, expected_units);
+            apply_visible_local_repair(Result, visible_source_indices, char_lm_context,
+                expected_units);
             // Three to five syllables that are no dictionary entry: the same
             // model writes the phrase from the engine's draft.
             if apply_short_phrase_lm(Result, visible_source_indices, normalized_pinyin,

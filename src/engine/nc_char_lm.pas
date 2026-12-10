@@ -127,6 +127,9 @@ type
         display_score: Integer;
         user: Boolean;
         word_frequency: Integer;
+        // The dictionary's character n-gram score of the text, read from the
+        // beginning of a text (TncSqliteDictionary.get_char_lm_text_scores).
+        char_ngram: Integer;
     end;
 
 const
@@ -334,7 +337,10 @@ const
   context), its pool position and final rank, the earlier score LM - w *
   ln(pool position) + bonus * [is visible] and the engine evidence; ties keep
   the earlier text. Returns True when the candidates were scored: chosen is
-  the model's first (it can be the visible top1) and second its runner-up. }
+  the model's first (it can be the visible top1) and second its runner-up.
+  With a context the texts are scored after it, by the same tree (a tree fit
+  on such calls did no better, 2026-12-07), and the node budget grows by the
+  context's length, so that the texts scored are those scored without one. }
 function nc_char_lm_choose_long(const model: IncCharLm; const context: string;
     const pool: TArray<TncCharLmLongCandidate>; const visible: string;
     const expected_units: Integer; out chosen, second: string;
@@ -433,7 +439,11 @@ function nc_char_lm_tab_extend_word_probability: Double;
 
 { Chooses the one-key completion with a gradient-boosted ranker over
   log P(text | context), dictionary evidence, length and each candidate's
-  standing in the group (nc_one_key_completion_gbdt): first among the leading
+  scores against the incumbent's (nc_one_key_completion_gbdt; since
+  2026-12-08 the tree reads neither the group's size, nor the scores against
+  the group's best and the rank among them, which an entry a lexicon batch adds
+  moves although it does not win, though the engine still computes them):
+  first among the leading
   c_char_lm_completion_first pool entries and the incumbent (the established
   ranker's choice), and when that leaves no clear lead, again among all
   c_char_lm_completion_limit entries, which costs a second LM call.
@@ -1218,6 +1228,7 @@ var
         units_of: TArray<Integer>;
         at, other, units, candidate, lm_rank: Integer;
         is_incumbent, lm_max, per_char_max, score, best_score, top, next: Double;
+        lm_incumbent, per_char_incumbent: Double;
         shorter_max, longer_max, tail_cond_lp, best_ext_lp: Double;
         found, has_shorter, has_longer: Boolean;
     begin
@@ -1232,6 +1243,17 @@ var
             lm_max := Max(lm_max, scored[at]);
             per_char_max := Max(per_char_max, per_char[at]);
         end;
+        // The incumbent's scores, which no entry that does not win moves (the
+        // group's best and its size move with every entry a batch adds).
+        lm_incumbent := lm_max;
+        per_char_incumbent := per_char_max;
+        for at := 0 to High(order) do
+            if order[at] = incumbent_index then
+            begin
+                lm_incumbent := scored[at];
+                per_char_incumbent := per_char[at];
+                Break;
+            end;
         best_index := incumbent_index;
         best_score := 0.0;
         found := False;
@@ -1297,6 +1319,8 @@ var
             features[19] := typed_units;
             features[20] := tail_cond_lp;
             features[21] := best_ext_lp;
+            features[22] := scored[at] - lm_incumbent;
+            features[23] := per_char[at] - per_char_incumbent;
             score := nc_one_key_gbdt_score(features);
             if score > top then
             begin
@@ -1486,7 +1510,7 @@ var
         features: array[0..c_short_gbdt_feature_count - 1] of Double;
         detail: array[0..c_short_context_detail_feature_count - 1] of Double;
         own_chars, first_chars: TArray<string>;
-        at, against, units, shared, lp_rank, weight_rank, context_units, frequency_max: Integer;
+        at, against, units, shared, lp_rank, context_units: Integer;
         lp_max, lp1_max, gain_max, score, best_score, next_score: Double;
         first_gain_max, two_gain_max, tail_gain_max, joint_score, joint_best: Double;
         detail_best: Integer;
@@ -1503,10 +1527,8 @@ var
         first_gain_max := -MaxDouble;
         two_gain_max := -MaxDouble;
         tail_gain_max := -MaxDouble;
-        frequency_max := 0;
         for at := 0 to count - 1 do
         begin
-            frequency_max := Max(frequency_max, candidates[at].word_frequency);
             if with_context then
             begin
                 lp[at] := logp[slots[at][0]];
@@ -1542,17 +1564,11 @@ var
             while (shared < Length(own_chars)) and (shared < Length(first_chars)) and
                 (own_chars[shared] = first_chars[shared]) do
                 Inc(shared);
-            // Standing in the group by log P and by dictionary weight, earlier first on ties.
+            // Standing in the group by log P, earlier first on ties.
             lp_rank := 0;
-            weight_rank := 0;
             for against := 0 to count - 1 do
-            begin
                 if (lp[against] > lp[at]) or ((lp[against] = lp[at]) and (against < at)) then
                     Inc(lp_rank);
-                if (log_weight[against] > log_weight[at]) or
-                    ((log_weight[against] = log_weight[at]) and (against < at)) then
-                    Inc(weight_rank);
-            end;
             features[0] := lp[at];
             features[1] := lp[at] / units;
             features[2] := lp[at] - lp_max;
@@ -1574,7 +1590,12 @@ var
             features[18] := lp1[at] - lp1_max;
             features[19] := Min(context_units, 32);
             features[20] := shared;
-            features[21] := weight_rank;
+            // The dictionary's character n-gram score, the evidence of the
+            // promotion table's residual, which the runtime no longer asks
+            // (section 29); its own and against the page's first word's, as
+            // every feature the trees read: a word that does not win changes
+            // no other word's features.
+            features[21] := candidates[at].char_ngram;
             features[22] := plain[at];
             features[23] := lp[at] - plain[at];
             features[24] := lp[at] - plain[at] - gain_max;
@@ -1583,7 +1604,7 @@ var
             // without it, the choice took words of the novel (视线 above 实现).
             features[25] := candidates[at].word_frequency;
             features[26] := candidates[at].word_frequency - candidates[0].word_frequency;
-            features[27] := candidates[at].word_frequency - frequency_max;
+            features[27] := candidates[at].char_ngram - candidates[0].char_ngram;
             // A view without a context is scored by the tree of both kinds,
             // one with a context by the tree fit on such choices alone: fit
             // on both, a tree chose worse after a context.
@@ -1822,7 +1843,7 @@ begin
     for idx := 0 to High(order) do
         texts[idx] := complete[order[idx]].text;
     scored := model.score_texts(context, texts, c_char_lm_long_min_count,
-        c_char_lm_long_max_nodes, logp);
+        c_char_lm_long_max_nodes + nc_char_lm_code_point_count(context), logp);
     if (scored < c_char_lm_long_min_count) or (scored > Length(order)) or
         (Length(logp) < scored) then
         Exit;

@@ -10,7 +10,6 @@ interface
 type
     TncLongAblation = (
         la_pool_ranker, la_exact_edge_lattice,
-        la_short_nocontext,
         // The short-word LM choice also runs without left context. Ablated,
         // it leaves such input to the dictionary order.
         la_short_empty_context,
@@ -82,7 +81,15 @@ type
         // a modal particle inside the text in the place of a commoner word
         // (long_puts_particle_mid_text). Ablated, the tree's choice and the
         // repair's gate decide alone, as before 2026-12-07.
-        la_long_mid_particle);
+        la_long_mid_particle,
+        // The long choice reads the text before the input, as the short-word
+        // choice does (nc_char_lm_choose_long with a context). Ablated, it
+        // reads no context, as before 2026-12-07; an input with nothing before
+        // it is the same either way.
+        la_long_context,
+        // The long repair's shared-LM gain reads the same text before the
+        // input. Ablated, it reads none, as before 2026-12-07.
+        la_repair_lm_context);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -94,12 +101,13 @@ uses
 const
     c_names: array[TncLongAblation] of string = (
         'pool_ranker', 'exact_edge_lattice',
-        'short_nocontext', 'short_empty_context',
+        'short_empty_context',
         'keystroke_whole_decode', 'second_slot_choice',
         'short_phrase', 'short_phrase_draft', 'repair_gate', 'short_phrase_rare_entry',
         'tab_typed_reading', 'tab_context', 'tab_partial_syllable', 'tab_memory',
         'tab_short_next', 'tab_model_over_dictionary', 'tab_hidden_hint',
-        'tab_carry_yield', 'short_phrase_reading', 'long_mid_particle');
+        'tab_carry_yield', 'short_phrase_reading', 'long_mid_particle',
+        'long_context', 'repair_lm_context');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

@@ -12870,6 +12870,14 @@ var
         end;
     end;
 
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
+    // The commonness tie-break: an exact word of a page of two or three
+    // syllables within 96 (or 90%) of the heaviest gains by the weights of
+    // the longer words that begin with it or hold it. Those are other keys'
+    // words, so adding one moved this key's order (阴雨天 turned yinyu from
+    // 隐喻 to 阴雨). Only the promotion builder keeps it, for the tables the
+    // ports read; the runtime orders such pages by weight and the short-word
+    // tree decides (section 29 of tools/MODEL_CONSOLIDATION_EXECUTION.md).
     procedure apply_short_exact_commonness_tiebreak;
     const
         c_min_syllables = 2;
@@ -12948,6 +12956,7 @@ var
             exact_indexes.Free;
         end;
     end;
+{$ENDIF}
 begin
     SetLength(results, 0);
     Result := False;
@@ -13137,7 +13146,9 @@ begin
             add_administrative_place_prefix_candidates;
         end;
 
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
         apply_short_exact_commonness_tiebreak;
+{$ENDIF}
         SetLength(results, list.Count);
         for idx := 0 to list.Count - 1 do
         begin
@@ -14419,6 +14430,14 @@ var
     end;
   end;
 
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
+    // The commonness tie-break: an exact word of a page of two or three
+    // syllables within 96 (or 90%) of the heaviest gains by the weights of
+    // the longer words that begin with it or hold it. Those are other keys'
+    // words, so adding one moved this key's order (阴雨天 turned yinyu from
+    // 隐喻 to 阴雨). Only the promotion builder keeps it, for the tables the
+    // ports read; the runtime orders such pages by weight and the short-word
+    // tree decides (section 29 of tools/MODEL_CONSOLIDATION_EXECUTION.md).
     procedure apply_short_full_pinyin_commonness_tiebreak;
     const
         c_min_syllables = 2;
@@ -14511,6 +14530,7 @@ var
             exact_indexes.Free;
         end;
     end;
+{$ENDIF}
 
     function get_single_letter_full_query_spoken_bonus(const text_value_local: string): Integer;
     begin
@@ -15983,7 +16003,9 @@ begin
         end;
 
         apply_text_learning_bonus;
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
         apply_short_full_pinyin_commonness_tiebreak;
+{$ENDIF}
         apply_single_letter_full_query_spoken_bonus;
         enforce_single_letter_exact_group_priority;
         apply_candidate_score_caps;
