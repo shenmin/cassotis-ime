@@ -721,6 +721,8 @@ type
         m_wubi_completion_text: string;
         m_wubi_lm_logp: TArray<Single>;
         m_composition_display_text: string;
+        // Gap between raw keys, not decoded letters. -1 is ordinary typing at the end.
+        m_preedit_caret: Integer;
         m_candidates: TncCandidateList;
         m_whole_key_readings: TncCandidateList;
         // The partials append_split_syllable_partials put behind a syllable's
@@ -1305,6 +1307,12 @@ type
         procedure note_ranked_top_candidate;
         function normalize_pinyin_text(const input_text: string): string;
         function is_shuangpin_input: Boolean;
+        function can_edit_preedit: Boolean;
+        function preedit_key(const key_code: Word; const state: TncKeyState): Boolean;
+        function preedit_key_prefix: string;
+        procedure move_preedit_caret(const key_code: Word; const by_letter: Boolean);
+        procedure edit_preedit(const at, remove_count: Integer; const value: string;
+            const explicit_key: Boolean = False);
         procedure rebuild_shuangpin_composition_from_input_code;
         function get_shuangpin_remaining_input_code_for_partial(
             const selected_text: string): string;
@@ -1603,6 +1611,7 @@ type
         function next_page: Boolean;
         function prev_page: Boolean;
         function get_composition_text: string;
+        property preedit_caret: Integer read m_preedit_caret;
         function quick_input_active: Boolean;
         function candidate_selection_keys: string;
         function get_last_lookup_key: string;
@@ -2180,6 +2189,7 @@ begin
         m_config.one_key_completion_key);
     m_composition_text := '';
     m_composition_display_text := '';
+    m_preedit_caret := -1;
     clear_one_key_completion;
     clear_one_key_completion_feedback_target;
     m_pending_commit_text := '';
@@ -5120,6 +5130,7 @@ begin
     m_tab_carry := Default(TncOneKeyCompletion);
     m_composition_text := '';
     m_composition_display_text := '';
+    m_preedit_caret := -1;
     m_pending_commit_text := '';
     m_pending_commit_remaining := '';
     m_pending_commit_remaining_input_code := '';
@@ -5525,6 +5536,7 @@ begin
     m_wubi_commit_explicit := False;
     m_quick_input.explicit_entry := (text <> '') and CharInSet(text[1], ['U', 'I', 'V']);
     m_composition_built_incrementally := False;
+    m_preedit_caret := -1;
     m_composition_display_text := text;
     if is_shuangpin_input and
         (nc_quick_input_kind(text, m_config.pinyin_input_scheme,
@@ -5568,6 +5580,7 @@ begin
     m_wubi_commit_remaining := '';
     m_wubi_commit_explicit := False;
     m_composition_built_incrementally := False;
+    m_preedit_caret := -1;
     m_composition_display_text := LowerCase(Trim(query_text));
     m_composition_text := m_composition_display_text;
     m_confirmed_text := '';
@@ -10203,6 +10216,7 @@ begin
     // normal lookup, learning, ranking or completion pipeline.
     Result := m_quick_input.exclusive;
     if not Result then Exit;
+    m_preedit_caret := -1;
     clear_one_key_completion_feedback_target;
     m_composition_decoded_as_whole := False;
     m_last_lookup_key := m_composition_text;
@@ -10459,6 +10473,7 @@ begin
     clear_one_key_completion;
     clear_one_key_completion_feedback_target;
     m_wubi_page := True;
+    m_preedit_caret := -1;
     m_wubi_additions := nil;
     m_wubi_followers := nil;
     m_wubi_abbreviation := False;
@@ -149968,6 +149983,123 @@ begin
     Result := nc_is_shuangpin_scheme(m_config.pinyin_input_scheme);
 end;
 
+function TncEngine.can_edit_preedit: Boolean;
+begin
+    Result := (m_config.input_mode = im_chinese) and (m_composition_display_text <> '') and
+        not m_quick_input.exclusive and not m_wubi_page and not m_has_pending_commit;
+end;
+
+function TncEngine.preedit_key(const key_code: Word; const state: TncKeyState): Boolean;
+begin
+    if state.alt_down or state.shift_down then Exit(False);
+    case key_code of
+        VK_LEFT, VK_RIGHT: Result := can_edit_preedit;
+        VK_HOME, VK_END, VK_DELETE: Result := not state.ctrl_down and can_edit_preedit;
+    else
+        Result := False;
+    end;
+end;
+
+function TncEngine.preedit_key_prefix: string;
+begin
+    if m_preedit_caret < 0 then Exit(m_composition_display_text);
+    Result := Copy(m_composition_display_text, 1, m_preedit_caret);
+end;
+
+procedure TncEngine.move_preedit_caret(const key_code: Word; const by_letter: Boolean);
+var
+    current, destination, count: Integer;
+    parser: TncPinyinParser;
+    syllables: TncPinyinParseResult;
+    syllable: TncPinyinSyllable;
+    decoded: TncShuangpinDecodeResult;
+    part: TncShuangpinDecodedUnit;
+
+    // The beginning of the next syllable is a single stop even across an
+    // explicit apostrophe. Ctrl+arrows can reach both sides of the separator.
+    procedure consider(const offset: Integer);
+    begin
+        if (key_code = VK_LEFT) and (offset < current) then
+            destination := Max(destination, offset)
+        else if (key_code = VK_RIGHT) and (offset > current) then
+            destination := Min(destination, offset);
+    end;
+
+begin
+    count := Length(m_composition_display_text);
+    current := m_preedit_caret;
+    if current < 0 then current := count;
+    if key_code in [VK_HOME, VK_LEFT] then destination := 0
+    else destination := count;
+    if key_code in [VK_LEFT, VK_RIGHT] then
+    begin
+        if by_letter then
+        begin
+            if key_code = VK_LEFT then destination := Max(0, current - 1)
+            else destination := Min(count, current + 1);
+        end
+        else if is_shuangpin_input then
+        begin
+            decoded := nc_decode_shuangpin(m_config.pinyin_input_scheme, m_composition_display_text);
+            for part in decoded.units do consider(part.raw_start - 1);
+        end
+        else
+        begin
+            parser := TncPinyinParser.Create;
+            try
+                syllables := parser.parse(nc_normalize_umlaut_spelling(m_composition_display_text));
+            finally
+                parser.Free;
+            end;
+            nc_merge_abbreviated_retroflex_initials(syllables);
+            for syllable in syllables do consider(syllable.start_index);
+        end;
+    end;
+    m_preedit_caret := destination;
+end;
+
+procedure TncEngine.edit_preedit(const at, remove_count: Integer; const value: string;
+    const explicit_key: Boolean);
+var
+    last: TncConfirmedSegment;
+begin
+    clear_pending_commit;
+    // A changed tail is not an extension of the last query. Do not carry a
+    // correction, Tab suggestion or learning target across the edit.
+    clear_keystroke_decode_state;
+    clear_one_key_completion;
+    clear_one_key_completion_feedback_target;
+    m_tab_bases := nil;
+    m_partial_completion_key := '';
+    m_tab_carry := Default(TncOneKeyCompletion);
+    if (at = 0) and (m_confirmed_segments <> nil) and (m_confirmed_segments.Count > 0) then
+    begin
+        // A transposition across the confirmed boundary belonged to the old
+        // first key. Undo must not swap a newly inserted key into the prefix.
+        last := m_confirmed_segments.Last;
+        last.boundary_swapped := False;
+        m_confirmed_segments[m_confirmed_segments.Count - 1] := last;
+    end;
+    Delete(m_composition_display_text, at + 1, remove_count);
+    Insert(value, m_composition_display_text, at + 1);
+    if at = 0 then
+        m_quick_input.explicit_entry := explicit_key and (m_confirmed_text = '');
+    if is_shuangpin_input then
+    begin
+        rebuild_shuangpin_composition_from_input_code;
+        // Deleting the last letter can leave only a separator. Keep it editable.
+        if m_composition_text = '' then m_composition_text := m_composition_display_text;
+    end
+    else
+        m_composition_text := LowerCase(m_composition_display_text);
+    // Preserve an explicit choice of the letters, not an automatic guess
+    // based on the old spelling. The English slot still checks eligibility.
+    set_raw_input_selected_by_user(m_raw_input_chosen);
+    m_preedit_caret := -1;
+    build_candidates;
+    if can_edit_preedit then m_preedit_caret := at + Length(value);
+end;
+
 procedure TncEngine.rebuild_shuangpin_composition_from_input_code;
 var
     decoded: TncShuangpinDecodeResult;
@@ -156594,6 +156726,7 @@ begin
     begin
         Exit;
     end;
+    m_preedit_caret := -1;
     clear_short_exact_pair_tail_handoff;
     m_partial_tail_swap_key := '';
 
@@ -156872,6 +157005,7 @@ begin
 
     m_composition_text := effective_remaining_pinyin;
     m_composition_display_text := effective_remaining_input_code;
+    m_preedit_caret := -1;
     m_pending_commit_text := '';
     m_pending_commit_remaining := '';
     m_pending_commit_remaining_input_code := '';
@@ -158928,7 +159062,6 @@ var
     end;
 begin
     Result := False;
-    m_composition_built_incrementally := True;
     if nc_shortcut_matches(m_config.shortcuts.input_mode_toggle, key_code, key_state) then
     begin
         toggle_input_mode;
@@ -158950,6 +159083,19 @@ begin
         Exit;
     end;
 
+    if preedit_key(key_code, key_state) then
+    begin
+        if key_code <> VK_DELETE then
+            move_preedit_caret(key_code, key_state.ctrl_down)
+        else if (m_preedit_caret >= 0) and (m_preedit_caret < Length(m_composition_display_text)) then
+        begin
+            m_composition_built_incrementally := True;
+            edit_preedit(m_preedit_caret, 1, '');
+        end;
+        Exit(True);
+    end;
+
+    m_composition_built_incrementally := True;
     if key_state.ctrl_down or key_state.alt_down then
     begin
         Exit(False);
@@ -159071,6 +159217,13 @@ begin
         if (m_quick_input.kind <> qik_none) and
             (m_quick_input.kind <> qik_date_alias) and
             (Length(m_composition_display_text) >= c_quick_input_max_length) then Exit(True);
+        if (m_preedit_caret >= 0) and (m_preedit_caret < Length(m_composition_display_text)) then
+        begin
+            edit_preedit(m_preedit_caret, 0, display_key_char, key_state.shift_down and
+                not key_state.caps_lock and CharInSet(key_char, ['u', 'i', 'v']));
+            Exit(True);
+        end;
+        m_preedit_caret := -1;
         if try_wubi_key(key_char, display_key_char, key_state.shift_down and
             not key_state.caps_lock and CharInSet(key_char, ['u', 'i', 'v'])) then Exit(True);
         if is_shuangpin_input and not m_quick_input.explicit_mode then
@@ -159093,8 +159246,13 @@ begin
         (not key_state.ctrl_down) and (not key_state.alt_down) and
         (not m_quick_input.explicit_mode) and
         nc_shuangpin_accepts_semicolon(m_config.pinyin_input_scheme,
-        m_composition_display_text) then
+        preedit_key_prefix) then
     begin
+        if m_preedit_caret >= 0 then
+        begin
+            edit_preedit(m_preedit_caret, 0, ';');
+            Exit(True);
+        end;
         clear_pending_commit;
         m_composition_display_text := m_composition_display_text + ';';
         rebuild_shuangpin_composition_from_input_code;
@@ -159316,6 +159474,20 @@ begin
     case key_code of
         VK_BACK:
             begin
+                if m_preedit_caret > 0 then
+                begin
+                    edit_preedit(m_preedit_caret - 1, 1, '');
+                    Exit(True);
+                end;
+                if m_preedit_caret = 0 then
+                begin
+                    // Restoring a segment at the left edge keeps the caret at
+                    // the boundary rather than jumping past the untouched tail.
+                    index := Length(m_composition_display_text);
+                    if rollback_last_segment and can_edit_preedit then
+                        m_preedit_caret := Max(0, Length(m_composition_display_text) - index);
+                    Exit(True);
+                end;
                 // When there is confirmed segmented prefix, Backspace should first
                 // rollback that prefix to pinyin so users can reselect without
                 // deleting the entire remaining tail.
@@ -159352,6 +159524,14 @@ begin
             begin
                 if m_composition_text <> '' then
                 begin
+                    if m_preedit_caret >= 0 then
+                    begin
+                        if (m_preedit_caret > 0) and (m_composition_display_text[m_preedit_caret] <> '''') and
+                            ((m_preedit_caret = Length(m_composition_display_text)) or
+                            (m_composition_display_text[m_preedit_caret + 1] <> '''')) then
+                            edit_preedit(m_preedit_caret, 0, '''');
+                        Exit(True);
+                    end;
                     clear_pending_commit;
                     if is_shuangpin_input and not m_quick_input.explicit_mode then
                     begin
@@ -159455,8 +159635,8 @@ begin
             end;
         VK_LEFT, VK_UP:
             begin
-                if (m_composition_text <> '') and (not key_state.shift_down) and (not key_state.ctrl_down) and
-                    (not key_state.alt_down) then
+                if (m_composition_text <> '') and not key_state.ctrl_down and not key_state.alt_down and
+                    (not key_state.shift_down or ((key_code = VK_LEFT) and can_edit_preedit)) then
                 begin
                     if (key_code = VK_UP) and m_config.candidate_expand_on_paging then
                     begin
@@ -159503,8 +159683,8 @@ begin
             end;
         VK_RIGHT, VK_DOWN:
             begin
-                if (m_composition_text <> '') and (not key_state.shift_down) and (not key_state.ctrl_down) and
-                    (not key_state.alt_down) then
+                if (m_composition_text <> '') and not key_state.ctrl_down and not key_state.alt_down and
+                    (not key_state.shift_down or ((key_code = VK_RIGHT) and can_edit_preedit)) then
                 begin
                     if (key_code = VK_DOWN) and m_config.candidate_expand_on_paging then
                     begin
@@ -192331,6 +192511,7 @@ begin
         Exit;
     end;
 
+    if preedit_key(key_code, key_state) then Exit(True);
     if key_state.ctrl_down or key_state.alt_down then
     begin
         Exit(False);
@@ -192357,7 +192538,7 @@ begin
     if (key_code = VK_OEM_1) and (not key_state.shift_down) and
         (not m_quick_input.explicit_mode) and
         nc_shuangpin_accepts_semicolon(m_config.pinyin_input_scheme,
-        m_composition_display_text) then
+        preedit_key_prefix) then
     begin
         Result := True;
         Exit;
@@ -192420,6 +192601,9 @@ begin
     begin
         Exit(False);
     end;
+
+    if (key_code in [VK_LEFT, VK_RIGHT]) and key_state.shift_down and can_edit_preedit then
+        Exit(True);
 
     if nc_candidate_page_key_matches_next(
         m_config.candidate_page_key_scheme, key_code, key_state) or

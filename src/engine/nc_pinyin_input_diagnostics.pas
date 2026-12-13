@@ -21,9 +21,11 @@ type
         m_expand_shuangpin: Boolean;
         m_text: string;
         m_display_text: string;
+        m_caret_offsets: TArray<Integer>;
         m_scheme: TncPinyinInputScheme;
         m_spans: TncPinyinDiagnosticSpans;
     public
+        function display_caret(const raw_offset: Integer): Integer;
         function prepare(const raw_text: string; const scheme: TncPinyinInputScheme;
             const quick_input_active, expand_shuangpin: Boolean;
             out display_text: string): TncPinyinDiagnosticSpans;
@@ -237,19 +239,27 @@ begin
 end;
 
 procedure check_double_pinyin(const raw_text: string; const scheme: TncPinyinInputScheme;
-    const expand: Boolean; var display_text: string; var marks: TArray<Integer>);
+    const expand: Boolean; var display_text: string; var marks, offsets: TArray<Integer>);
 var
     idx, offset, count: Integer;
     syllable: string;
     invalid: Boolean;
 begin
-    if expand then display_text := '';
+    if expand then
+    begin
+        display_text := '';
+        SetLength(offsets, Length(raw_text) + 1);
+    end;
     idx := 1;
     while idx <= Length(raw_text) do
     begin
         if raw_text[idx] = '''' then
         begin
-            if expand then display_text := display_text + '''';
+            if expand then
+            begin
+                display_text := display_text + '''';
+                offsets[idx] := Length(display_text);
+            end;
             Inc(idx);
             Continue;
         end;
@@ -274,6 +284,15 @@ begin
             offset := Length(display_text);
             if syllable = '' then syllable := Copy(raw_text, idx, count);
             display_text := display_text + syllable;
+            // A raw gap between pairs goes after the display-only space.
+            offsets[idx - 1] := offset;
+            if count = 2 then
+            begin
+                offsets[idx] := offset + 1;
+                if (Length(syllable) > 2) and (syllable[2] = 'h') and
+                    CharInSet(syllable[1], ['z', 'c', 's']) then Inc(offsets[idx]);
+            end;
+            offsets[idx - 1 + count] := Length(display_text);
         end;
         if invalid then
         begin
@@ -288,7 +307,7 @@ end;
 
 function prepare_preedit(const raw_text: string; const scheme: TncPinyinInputScheme;
     const quick_input_active, expand_shuangpin: Boolean;
-    out display_text: string): TncPinyinDiagnosticSpans;
+    out display_text: string; out offsets: TArray<Integer>): TncPinyinDiagnosticSpans;
 var
     text: string;
     marks: TArray<Integer>;
@@ -296,6 +315,7 @@ var
     idx, finish, span_count: Integer;
 begin
     Result := nil;
+    offsets := nil;
     display_text := raw_text;
     if (raw_text = '') or (Length(raw_text) > c_max_diagnostic_length) then Exit;
     if quick_input_active then Exit;
@@ -307,7 +327,7 @@ begin
         if not CharInSet(ch, ['a'..'z', '''']) and
             not (nc_is_shuangpin_scheme(scheme) and (ch = ';')) then Exit;
     if nc_is_shuangpin_scheme(scheme) then
-        check_double_pinyin(raw_text, scheme, expand_shuangpin, display_text, marks)
+        check_double_pinyin(raw_text, scheme, expand_shuangpin, display_text, marks, offsets)
     else
     begin
         SetLength(marks, Length(text));
@@ -337,8 +357,16 @@ function nc_check_pinyin_input(const raw_text: string;
     const quick_input_active: Boolean): TncPinyinDiagnosticSpans;
 var
     display_text: string;
+    offsets: TArray<Integer>;
 begin
-    Result := prepare_preedit(raw_text, scheme, quick_input_active, False, display_text);
+    Result := prepare_preedit(raw_text, scheme, quick_input_active, False, display_text, offsets);
+end;
+
+function TncPinyinInputDiagnostics.display_caret(const raw_offset: Integer): Integer;
+begin
+    if (raw_offset >= 0) and (raw_offset < Length(m_caret_offsets)) then
+        Exit(m_caret_offsets[raw_offset]);
+    Result := raw_offset;
 end;
 
 function TncPinyinInputDiagnostics.check(const raw_text: string;
@@ -358,7 +386,7 @@ begin
         (m_quick_input_active <> quick_input_active) or (m_expand_shuangpin <> expand_shuangpin) then
     begin
         m_spans := prepare_preedit(raw_text, scheme, quick_input_active, expand_shuangpin,
-            m_display_text);
+            m_display_text, m_caret_offsets);
         m_quick_input_active := quick_input_active;
         m_expand_shuangpin := expand_shuangpin;
         m_text := raw_text;

@@ -72,6 +72,7 @@ type
         m_preedit_diagnostics: TncPinyinInputDiagnostics;
         m_shuangpin_full_pinyin: Boolean;
         m_preedit_spans: TncPinyinDiagnosticSpans;
+        m_preedit_caret: Integer;
         m_border_color: TColor;
         m_color_scheme: Integer;
         m_color_theme: TncCandidateColorTheme;
@@ -184,7 +185,8 @@ type
             const quick_input_active: Boolean = False;
             const selection_keys: string = '123456789';
             const raw_input_text: string = ''; const raw_input_selected: Boolean = False;
-            const code_hint: TFunc<string, string> = nil);
+            const code_hint: TFunc<string, string> = nil;
+            const preedit_caret: Integer = -1);
         // Debug mode shows it in the completion row in place of the brand,
         // within the row's width: the window keeps its size.
         procedure set_debug_context(const text: string; const source: TncLeftContextSource;
@@ -1926,7 +1928,8 @@ begin
         Canvas.Font.Color := m_preedit_label.Font.Color;
         SetTextColor(Canvas.Handle, ColorToRGB(Canvas.Font.Color));
         nc_draw_preedit_text(Canvas, m_preedit_label.Caption, preedit_rect,
-            m_preedit_spans, nc_preedit_warning_color(m_color_theme.background_color));
+            m_preedit_spans, nc_preedit_warning_color(m_color_theme.background_color),
+            m_preedit_caret);
     end;
 
     if m_show_page_text and (m_page_label.Caption <> '') and (not IsRectEmpty(m_page_rect)) then
@@ -2267,7 +2270,7 @@ procedure TncCandidateWindow.update_candidates(const candidates: TncCandidateLis
     const pages: TncCandidatePages; const generation: UInt64;
     const quick_input_active: Boolean; const selection_keys: string;
     const raw_input_text: string; const raw_input_selected: Boolean;
-    const code_hint: TFunc<string, string>);
+    const code_hint: TFunc<string, string>; const preedit_caret: Integer);
 const
     c_show_page_label = False;
 var
@@ -2283,6 +2286,7 @@ begin
     m_candidate_selection_keys := selection_keys;
     m_preedit_spans := m_preedit_diagnostics.prepare(preedit_text, pinyin_scheme,
         quick_input_active or (raw_input_text <> ''), m_shuangpin_full_pinyin, shown_preedit);
+    m_preedit_caret := m_preedit_diagnostics.display_caret(preedit_caret);
     if (m_preedit_label.Caption <> shown_preedit) or (Length(pages) <= 1) then
         m_horizontal_placement := Default(TncCandidateHorizontalPlacement);
     m_active_page_index := page_index;
@@ -2451,7 +2455,7 @@ begin
     m_preedit_label.Visible := False;
 
     if (m_candidate_lines.Count = 0) and
-        (m_one_key_completion_text = '') then
+        (m_one_key_completion_text = '') and (m_preedit_caret < 0) then
     begin
         hide_window;
         Exit;

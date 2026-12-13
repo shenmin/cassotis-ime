@@ -10,7 +10,7 @@ uses
 function nc_preedit_warning_color(const background: TColor): TColor;
 procedure nc_draw_preedit_text(const canvas: TCanvas; const text: string;
     const bounds: TRect; const spans: TncPinyinDiagnosticSpans;
-    const warning_color: TColor);
+    const warning_color: TColor; const caret: Integer = -1);
 
 implementation
 
@@ -30,7 +30,7 @@ begin
         Result := TColor(RGB(184, 30, 42));
 end;
 
-procedure nc_draw_preedit_text(const canvas: TCanvas; const text: string;
+procedure draw_preedit_run(const canvas: TCanvas; const text: string;
     const bounds: TRect; const spans: TncPinyinDiagnosticSpans;
     const warning_color: TColor);
 const
@@ -128,6 +128,51 @@ begin
                 RestoreDC(canvas.Handle, clip_dc);
             end;
         end;
+    finally
+        RestoreDC(canvas.Handle, saved_dc);
+    end;
+end;
+
+procedure nc_draw_preedit_text(const canvas: TCanvas; const text: string;
+    const bounds: TRect; const spans: TncPinyinDiagnosticSpans;
+    const warning_color: TColor; const caret: Integer);
+var
+    saved_dc, available, scroll, width, x, y: Integer;
+    extent, prefix: TSize;
+    run, bar: TRect;
+begin
+    if (canvas = nil) or (text = '') or IsRectEmpty(bounds) then Exit;
+    if (caret < 0) or (caret > Length(text)) then
+    begin
+        draw_preedit_run(canvas, text, bounds, spans, warning_color);
+        Exit;
+    end;
+
+    saved_dc := SaveDC(canvas.Handle);
+    if saved_dc = 0 then Exit;
+    try
+        SelectObject(canvas.Handle, canvas.Font.Handle);
+        IntersectClipRect(canvas.Handle, bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        prefix.cx := 0;
+        if not GetTextExtentPoint32W(canvas.Handle, PWideChar(text), Length(text), extent) or
+            ((caret > 0) and not GetTextExtentPoint32W(canvas.Handle, PWideChar(text), caret, prefix)) then
+        begin
+            draw_preedit_run(canvas, text, bounds, spans, warning_color);
+            Exit;
+        end;
+        // While editing, scroll the text and its diagnostic spans together.
+        available := bounds.Width;
+        width := Max(1, extent.cy div 14);
+        scroll := EnsureRange(prefix.cx - available div 2, 0, Max(0, extent.cx + width - available));
+        run := bounds;
+        Dec(run.Left, scroll);
+        run.Right := Max(run.Right, run.Left + extent.cx + width);
+        draw_preedit_run(canvas, text, run, spans, warning_color);
+        x := run.Left + prefix.cx;
+        y := bounds.Top + (bounds.Height - extent.cy) div 2;
+        bar := Rect(x, y, x + width, y + extent.cy);
+        SetDCBrushColor(canvas.Handle, ColorToRGB(canvas.Font.Color));
+        Winapi.Windows.FillRect(canvas.Handle, bar, GetStockObject(DC_BRUSH));
     finally
         RestoreDC(canvas.Handle, saved_dc);
     end;

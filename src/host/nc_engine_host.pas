@@ -62,6 +62,7 @@ type
         m_page_count: Integer;
         m_selected_index: Integer;
         m_preedit_text: string;
+        m_preedit_caret: Integer;
         m_candidate_dirty: Boolean;
         m_candidate_generation: UInt64;
         m_candidate_selection_generation: UInt64;
@@ -866,6 +867,7 @@ begin
     m_page_count := 0;
     m_selected_index := 0;
     m_preedit_text := '';
+    m_preedit_caret := -1;
     m_candidate_dirty := True;
     m_candidate_generation := 0;
     m_candidate_selection_generation := 0;
@@ -1201,6 +1203,12 @@ begin
     m_page_count := page_count;
     m_selected_index := selected_index;
     m_preedit_text := preedit_text;
+    // A cursor-only move repaints the view, not the ranking or pending Tab task.
+    if m_preedit_caret <> m_engine.preedit_caret then
+    begin
+        m_preedit_caret := m_engine.preedit_caret;
+        m_candidate_dirty := True;
+    end;
     m_quick_input_active := m_engine.quick_input_active;
     m_candidate_selection_keys := m_engine.candidate_selection_keys;
     m_raw_input_candidate := m_engine.raw_input_candidate;
@@ -1246,6 +1254,7 @@ begin
     m_page_count := 0;
     m_selected_index := 0;
     m_preedit_text := '';
+    m_preedit_caret := -1;
     m_quick_input_active := False;
     m_candidate_selection_keys := '123456789';
     m_raw_input_candidate := '';
@@ -1297,6 +1306,7 @@ end;
 function TncHostSession.has_candidates: Boolean;
 begin
     Result := (Length(m_candidates) > 0) or
+        (m_preedit_caret >= 0) or
         (m_raw_input_candidate <> '') or
         (m_one_key_completion.text <> '');
 end;
@@ -1307,7 +1317,10 @@ begin
 end;
 
 procedure TncHostSession.apply_candidate_content_only(const candidate_generation: UInt64);
+var
+    preedit_caret: Integer;
 begin
+    preedit_caret := m_preedit_caret;
     if not has_candidates then
     begin
         hide_candidate_window;
@@ -1328,10 +1341,10 @@ begin
             m_engine.config.debug_mode, m_engine.config.pinyin_input_scheme,
             m_candidate_pages, m_candidate_selection_generation, m_quick_input_active,
             m_candidate_selection_keys, m_raw_input_candidate, m_raw_input_selected,
-            candidate_code_hint());
+            candidate_code_hint(), preedit_caret);
         m_last_candidate_debug_mode := m_engine.config.debug_mode;
     end;
-    if candidate_generation = m_candidate_generation then
+    if (candidate_generation = m_candidate_generation) and (preedit_caret = m_preedit_caret) then
     begin
         m_candidate_dirty := False;
     end;
@@ -1357,7 +1370,9 @@ var
     monitor_info: TMonitorInfo;
     monitor_handle: HMONITOR;
     debug_logging: Boolean;
+    preedit_caret: Integer;
 begin
+    preedit_caret := m_preedit_caret;
     if not has_candidates then
     begin
         hide_candidate_window;
@@ -1382,7 +1397,7 @@ begin
             m_engine.config.debug_mode, m_engine.config.pinyin_input_scheme,
             m_candidate_pages, m_candidate_selection_generation, m_quick_input_active,
             m_candidate_selection_keys, m_raw_input_candidate, m_raw_input_selected,
-            candidate_code_hint());
+            candidate_code_hint(), preedit_caret);
         m_last_candidate_debug_mode := m_engine.config.debug_mode;
     end;
 
@@ -1477,7 +1492,7 @@ begin
     m_last_candidate_source := source;
     m_last_candidate_score := anchor_score;
     m_last_candidate_apply_tick := GetTickCount;
-    if candidate_generation = m_candidate_generation then
+    if (candidate_generation = m_candidate_generation) and (preedit_caret = m_preedit_caret) then
     begin
         m_candidate_dirty := False;
     end;
@@ -3177,7 +3192,8 @@ begin
 
             if (Length(candidates) = 0) and
                 (one_key_completion.text = '') and
-                (session.engine.raw_input_candidate = '') then
+                (session.engine.raw_input_candidate = '') and
+                (session.engine.preedit_caret < 0) then
             begin
                 session.clear_candidates;
                 should_hide_candidates := True;
@@ -3250,7 +3266,8 @@ begin
 
             if (Length(candidates) = 0) and
                 (one_key_completion.text = '') and
-                (session.engine.raw_input_candidate = '') then
+                (session.engine.raw_input_candidate = '') and
+                (session.engine.preedit_caret < 0) then
             begin
                 session.clear_candidates;
                 should_hide_candidates := True;
