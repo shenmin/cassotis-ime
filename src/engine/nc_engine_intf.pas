@@ -1147,7 +1147,7 @@ type
         procedure prepare_decoded_continuation_request(const model: IncCharLm;
             const context: string);
         procedure append_one_key_rerank_extras(const query_text: string;
-            var pool: TncOneKeyCompletionList);
+            var pool: TncOneKeyCompletionList; const limit: Integer);
         procedure prepare_one_key_rerank(const completions: TncOneKeyCompletionList;
             const engine_lm_scores: TArray<Integer>; const engine_lm_context: string;
             const incumbent, typed_units: Integer; const query_text: string);
@@ -5650,8 +5650,11 @@ begin
     begin
         Exit;
     end;
-    // The pool the rerank sees: the lookup's, then the rerank-only extras.
-    append_one_key_rerank_extras(query_text, completions);
+    // The pool the rerank sees: the lookup's, then the rerank-only extras, all
+    // of them: the rerank puts its tail entries behind the others before it
+    // keeps c_char_lm_completion_limit (prepare_one_key_rerank), and the
+    // trainer does as much with the dump.
+    append_one_key_rerank_extras(query_text, completions, MaxInt);
 
     SetLength(completion_texts, Length(completions));
     for idx := 0 to High(completions) do
@@ -8545,6 +8548,17 @@ begin
     Result := True;
 end;
 
+// A dictionary word of c_char_lm_completion_tail_weight or less that the user
+// never accepted: a word kept at such a weight for its own key, which must
+// not move the choice among the heavier ones (the immediate choice and the
+// rerank's pool).
+function is_one_key_tail_entry(const completion: TncOneKeyCompletion): Boolean;
+begin
+    Result := (completion.source = okcs_base_exact) and
+        (completion.weight <= c_char_lm_completion_tail_weight) and
+        (completion.feedback_count <= 0);
+end;
+
 procedure TncEngine.refresh_one_key_completion;
 const
     c_completion_pool_limit = 32;
@@ -8608,6 +8622,7 @@ var
     has_anchored_base: Boolean;
     has_feedback: Boolean;
     has_popularity_prior: Boolean;
+    has_heavier_eligible: Boolean;
     eligible_count: Integer;
     baseline_idx: Integer;
     best_idx: Integer;
@@ -9095,6 +9110,25 @@ begin
         begin
             Inc(eligible_count);
         end;
+    end;
+    // A dictionary word of c_char_lm_completion_tail_weight or less, chosen
+    // by no one before, stays out of the immediate choice while a heavier
+    // entry can be chosen: its popularity must not take the choice, nor its
+    // place move the baseline and the guards of the others. The rerank may
+    // still choose it, from behind the others.
+    if not nc_long_ablated(la_onekey_tail) then
+    begin
+        has_heavier_eligible := False;
+        for idx := 0 to High(completions) do
+            if eligible[idx] and not is_one_key_tail_entry(completions[idx]) then
+                has_heavier_eligible := True;
+        if has_heavier_eligible then
+            for idx := 0 to High(completions) do
+                if eligible[idx] and is_one_key_tail_entry(completions[idx]) then
+                begin
+                    eligible[idx] := False;
+                    Dec(eligible_count);
+                end;
     end;
     has_char_lm := (eligible_count > 1) and
         get_cached_char_lm_scores(completion_texts,
@@ -11697,6 +11731,77 @@ var
         cached_results: TncCandidateList;
         phase_tick: UInt64;
 
+        // In the long search a span's exact words of two or three syllables
+        // whose weights lie close to the heaviest's (within 96, or 90% of it)
+        // are ordered by their own word-frequency score as well (twice the
+        // score, at most 960, over the weight), and the search takes a span's
+        // first words: the more frequent of two close words goes first (精力
+        // and 经历). It reads only each word's own count, never another key's
+        // words (the commonness tie-break this replaces read the longer words
+        // that hold a word, so a word added to another key moved it; ablation
+        // long_frequency_tiebreak, 2026-12-11). The short page's order is the
+        // dictionary's: the cached copy stays as it was.
+        procedure order_close_words_by_frequency_local;
+        const
+            c_close_weight_gap = 96;
+            c_close_weight_ratio_pct = 90;
+            c_frequency_factor = 2;
+            c_frequency_bonus_cap = 960;
+        var
+            keys: TArray<Int64>;
+            order_idx: TArray<Integer>;
+            sorted_results: TncCandidateList;
+            idx, units, best_weight: Integer;
+            close: Boolean;
+        begin
+            if (Length(out_results) < 2) or nc_long_ablated(la_long_frequency_tiebreak) then
+                Exit;
+            best_weight := Low(Integer);
+            for idx := 0 to High(out_results) do
+                if (out_results[idx].source = cs_rule) and (out_results[idx].comment = '') and
+                    out_results[idx].has_dict_weight and (out_results[idx].dict_weight > 0) then
+                begin
+                    units := nc_char_lm_code_point_count(out_results[idx].text);
+                    if (units >= 2) and (units <= 3) then
+                        best_weight := Max(best_weight, out_results[idx].dict_weight);
+                end;
+            if best_weight = Low(Integer) then
+                Exit;
+            SetLength(keys, Length(out_results));
+            SetLength(order_idx, Length(out_results));
+            close := False;
+            for idx := 0 to High(out_results) do
+            begin
+                order_idx[idx] := idx;
+                keys[idx] := out_results[idx].score;
+                if (out_results[idx].source <> cs_rule) or (out_results[idx].comment <> '') or
+                    (not out_results[idx].has_dict_weight) or (out_results[idx].dict_weight <= 0) then
+                    Continue;
+                units := nc_char_lm_code_point_count(out_results[idx].text);
+                if (units < 2) or (units > 3) then
+                    Continue;
+                if (best_weight - out_results[idx].dict_weight > c_close_weight_gap) and
+                    (out_results[idx].dict_weight * 100 < best_weight * c_close_weight_ratio_pct) then
+                    Continue;
+                Inc(keys[idx], Min(c_frequency_bonus_cap, c_frequency_factor *
+                    Max(0, m_dictionary.get_word_frequency_score(out_results[idx].text))));
+                close := True;
+            end;
+            if not close then
+                Exit;
+            TArray.Sort<Integer>(order_idx, TComparer<Integer>.Construct(
+                function(const left, right: Integer): Integer
+                begin
+                    if keys[left] <> keys[right] then
+                        Exit(Ord(keys[left] < keys[right]) - Ord(keys[left] > keys[right]));
+                    Result := left - right;
+                end));
+            SetLength(sorted_results, Length(out_results));
+            for idx := 0 to High(order_idx) do
+                sorted_results[idx] := out_results[order_idx[idx]];
+            out_results := sorted_results;
+        end;
+
         procedure filter_visibility_only_path_entries_local;
         var
             read_idx: Integer;
@@ -11723,6 +11828,7 @@ var
                 Inc(write_idx);
             end;
             SetLength(out_results, write_idx);
+            order_close_words_by_frequency_local;
         end;
 
     begin
@@ -140487,18 +140593,18 @@ begin
 end;
 
 procedure TncEngine.append_one_key_rerank_extras(const query_text: string;
-    var pool: TncOneKeyCompletionList);
+    var pool: TncOneKeyCompletionList; const limit: Integer);
 var
     extras: TncOneKeyCompletionList;
     idx, other: Integer;
     duplicate: Boolean;
 begin
-    if (m_dictionary = nil) or (Length(pool) >= c_char_lm_completion_limit) or
+    if (m_dictionary = nil) or (Length(pool) >= limit) or
         not m_dictionary.lookup_one_key_completion_extras(query_text, extras) then
         Exit;
     for idx := 0 to High(extras) do
     begin
-        if Length(pool) >= c_char_lm_completion_limit then
+        if Length(pool) >= limit then
             Break;
         duplicate := False;
         for other := 0 to High(pool) do
@@ -140518,10 +140624,14 @@ procedure TncEngine.prepare_one_key_rerank(const completions: TncOneKeyCompletio
     const incumbent, typed_units: Integer; const query_text: string);
 var
     request: TncOneKeyRerankRequest;
-    pool: TncOneKeyCompletionList;
-    lm_scores, extra_scores: TArray<Integer>;
+    pool, ordered_pool: TncOneKeyCompletionList;
+    lm_scores, extra_scores, ordered_scores: TArray<Integer>;
     texts: TArray<string>;
-    idx: Integer;
+    tail, ordered_tail, kept: TArray<Boolean>;
+    looks: TArray<TncCharLmCompletionCandidate>;
+    own: TArray<Integer>;
+    idx, pool_incumbent: Integer;
+    pass_tail: Boolean;
 begin
     m_has_one_key_rerank_request := False;
     if (m_char_lm = nil) or (not m_char_lm_short_enabled) or
@@ -140529,9 +140639,10 @@ begin
         (incumbent > High(completions)) then
         Exit;
     // The rerank also sees dictionary words outside the bounded pool; the
-    // immediate choice above was made without them.
+    // immediate choice above was made without them. All of them first: the
+    // tail entries go behind the others before the pool is cut.
     pool := Copy(completions);
-    append_one_key_rerank_extras(query_text, pool);
+    append_one_key_rerank_extras(query_text, pool, MaxInt);
     if Length(pool) < 2 then
         Exit;
     // The engine n-gram context score is a feature; compute it for what the
@@ -140563,6 +140674,51 @@ begin
             SetLength(lm_scores, Length(pool));
         end;
     end;
+    // A dictionary word of c_char_lm_completion_tail_weight or less goes
+    // behind the others (the incumbent and the user's accepted ones never),
+    // so that it moves no other entry's place; then the pool is cut.
+    SetLength(tail, Length(pool));
+    for idx := 0 to High(pool) do
+        tail[idx] := (idx <> incumbent) and is_one_key_tail_entry(pool[idx]) and
+            not nc_long_ablated(la_onekey_tail);
+    SetLength(ordered_pool, 0);
+    SetLength(ordered_scores, 0);
+    SetLength(ordered_tail, 0);
+    pool_incumbent := -1;
+    // The pool keeps the incumbent and the entries whose own evidence looks
+    // best (nc_char_lm_completion_own_order), in the order it had: an entry
+    // that joins with a weaker look moves no other entry out of it.
+    SetLength(kept, Length(pool));
+    SetLength(looks, Length(pool));
+    for idx := 0 to High(pool) do
+    begin
+        looks[idx] := Default(TncCharLmCompletionCandidate);
+        looks[idx].text := Trim(pool[idx].text);
+        looks[idx].popularity_prior := pool[idx].popularity_prior;
+        looks[idx].corpus_score := pool[idx].corpus_score;
+        looks[idx].engine_lm_score := lm_scores[idx];
+        looks[idx].prefix_anchored := pool[idx].prefix_anchored;
+        looks[idx].tail := tail[idx];
+    end;
+    own := nc_char_lm_completion_own_order(looks, incumbent);
+    for idx := 0 to Min(c_char_lm_completion_limit, Length(own)) - 1 do
+        kept[own[idx]] := True;
+    for pass_tail := False to True do
+        for idx := 0 to High(pool) do
+            if kept[idx] and (tail[idx] = pass_tail) and
+                (Length(ordered_pool) < c_char_lm_completion_limit) then
+            begin
+                if idx = incumbent then
+                    pool_incumbent := Length(ordered_pool);
+                ordered_pool := ordered_pool + [pool[idx]];
+                ordered_scores := ordered_scores + [lm_scores[idx]];
+                ordered_tail := ordered_tail + [tail[idx]];
+            end;
+    if pool_incumbent < 0 then
+        Exit;
+    tail := ordered_tail;
+    pool := ordered_pool;
+    lm_scores := ordered_scores;
     request := Default(TncOneKeyRerankRequest);
     SetLength(request.candidates, Length(pool));
     for idx := 0 to High(pool) do
@@ -140578,26 +140734,24 @@ begin
         request.candidates[idx].feedback_count := pool[idx].feedback_count;
         request.candidates[idx].feedback_reject_count := pool[idx].feedback_reject_count;
         request.candidates[idx].vertical_layer_kind := pool[idx].vertical_layer_kind;
+        request.candidates[idx].tail := tail[idx];
     end;
-    // Only a challenger that misreads the keys against an incumbent that reads
-    // them is held back, and a challenger whose first characters are a word of
-    // the typed syllables (anchored) reads them.
-    if (m_config.pinyin_input_scheme = pis_full_pinyin) and (not is_fuzzy_pinyin_active) and
-        not misreads_typed_keys(request.candidates[incumbent].text,
-        StringReplace(LowerCase(pool[incumbent].full_pinyin), '''', '', [rfReplaceAll]),
-        m_one_key_completion_query_prefix) then
+    // Whether each entry misreads the keys, every entry by itself (a tier of
+    // the rerank, nc_char_lm_completion_tier); one whose first characters are
+    // a word of the typed syllables (anchored) reads them.
+    if (m_config.pinyin_input_scheme = pis_full_pinyin) and (not is_fuzzy_pinyin_active) then
         for idx := 0 to High(pool) do
-            if (idx <> incumbent) and not pool[idx].prefix_anchored then
+            if not pool[idx].prefix_anchored then
                 request.candidates[idx].misreads_typed_keys := misreads_typed_keys(
                     request.candidates[idx].text,
                     StringReplace(LowerCase(pool[idx].full_pinyin), '''', '', [rfReplaceAll]),
                     m_one_key_completion_query_prefix);
-    // The user's accept and reject records protect the incumbent as in the
-    // established ranker; without an eligible challenger nothing can change.
+    // Where the incumbent is alone in the best tier present, nothing can
+    // change.
     idx := 0;
-    while (idx < Length(pool)) and ((idx = incumbent) or
-        not nc_char_lm_completion_may_replace(request.candidates[idx],
-        request.candidates[incumbent])) do
+    while (idx < Length(pool)) and ((idx = pool_incumbent) or
+        (nc_char_lm_completion_tier(request.candidates[idx]) >
+        nc_char_lm_completion_tier(request.candidates[pool_incumbent]))) do
         Inc(idx);
     if idx = Length(pool) then
         Exit;
@@ -140609,7 +140763,7 @@ begin
         request.context := m_left_context;
     request.query_prefix := m_one_key_completion_query_prefix;
     request.typed_units := typed_units;
-    request.incumbent := incumbent;
+    request.incumbent := pool_incumbent;
     request.incumbent_text := completions[incumbent].text;
     request.incumbent_pinyin := completions[incumbent].full_pinyin;
     m_one_key_rerank_request := request;
@@ -140646,11 +140800,11 @@ begin
         (m_one_key_completion.full_pinyin <> request.incumbent_pinyin) or
         (request.incumbent > High(m_one_key_rerank_pool)) then
         Exit;
-    // Re-check the user's records on the engine's own pool.
-    if (m_one_key_rerank_pool[chosen].feedback_count <
-        m_one_key_rerank_pool[request.incumbent].feedback_count) or
-        (m_one_key_rerank_pool[chosen].feedback_reject_count >
-        m_one_key_rerank_pool[request.incumbent].feedback_reject_count) then
+    // The rerank chooses within the best tier present, the incumbent's or a
+    // better one; check it on the request the engine made.
+    if (chosen > High(m_one_key_rerank_request.candidates)) or
+        (nc_char_lm_completion_tier(m_one_key_rerank_request.candidates[chosen]) >
+        nc_char_lm_completion_tier(m_one_key_rerank_request.candidates[request.incumbent])) then
         Exit;
     m_one_key_completion := m_one_key_rerank_pool[chosen];
     m_one_key_completion_score := m_one_key_rerank_pool[chosen].weight;
@@ -141260,6 +141414,15 @@ const
     c_yielding_entry_frequency = 132;
     c_yielding_entry_conversation = 100;
     c_yielding_entry_lead = 150;
+    // An entry of the input's length that weighs this much or less (a word a
+    // lexicon batch keeps at the bottom of its key, at a weight of 1 or 2) is
+    // no entry here: the stage runs as without it, its phrases go before it,
+    // and the entry follows them. Before 2026-12-10 such a word ended the
+    // stage on its key, and the stage's phrases left the page (不行嘛 at a
+    // weight of 2 took 不行吗 off "buxingma"): a word that won nothing changed
+    // which phrase was first. The one-key rerank's tail entries take the same
+    // weight (c_char_lm_completion_tail_weight).
+    c_short_phrase_tail_entry_weight = 20;
     // The parser keeps one reading of the letters; where they also read as
     // the same number of syllables another way ("henganjing": heng an jing,
     // and hen gan jing for 很干净), the drafts of that reading join the
@@ -141315,7 +141478,16 @@ var
     completion_frequency: Integer;
     yielding_entry, entry_vouched, phrase_vouched: Boolean;
     entry_frequency: Integer;
-    rare_entries: TArray<string>;
+    rare_entries, tail_entries: TArray<string>;
+    first_at: Integer;
+
+    function is_tail_entry(const text: string): Boolean;
+    var k: Integer;
+    begin
+        Result := False;
+        for k := 0 to High(tail_entries) do
+            if tail_entries[k] = text then Exit(True);
+    end;
 
     function span_key(const start, count: Integer): string;
     var k: Integer;
@@ -141924,6 +142096,48 @@ var
             not swaps_one_shown(text));
     end;
 
+    // Whether a tail entry goes first, as it went before the stage ran for
+    // it: where the shared LM rates one of them, as a clause after the text
+    // before the input, at least as high as the stage's first phrase, or
+    // where nothing can tell. The stage chose that phrase as it would with
+    // no tail entry on the page, and the comparison reads the two texts
+    // alone, so a tail entry that loses moves no choice (按摩一 had gone
+    // above 按摩椅 at a weight of 10: the strong words' bonus is for drafts
+    // pieced together, and a tail entry is a word of its own).
+    function tail_entry_wins(const phrase: string): Boolean;
+    var
+        texts: TArray<string>;
+        tail_scores: TArray<Single>;
+        tail_context: string;
+        k: Integer;
+    begin
+        Result := True;
+        if (Length(tail_entries) = 0) or nc_long_ablated(la_short_phrase_tail_entry) then Exit(False);
+        if not m_char_lm_short_enabled or (m_char_lm = nil) or not m_char_lm.char_lm_ready or
+            nc_long_ablated(la_short_phrase_draft) then Exit;
+        if is_tail_entry(phrase) then Exit;
+        if m_segment_left_context <> '' then tail_context := m_segment_left_context
+        else if m_external_left_context <> '' then tail_context := m_external_left_context
+        else tail_context := m_left_context;
+        if tail_context = '' then tail_context := c_clause_end;
+        // As the drafts are asked: each with the comma, then each without it
+        // (the same tokens), the comparison reading the first half.
+        texts := [as_clause(phrase, 0)];
+        for k := 0 to High(tail_entries) do
+            texts := texts + [as_clause(tail_entries[k], 0)];
+        texts := texts + [phrase] + tail_entries;
+        try
+            if m_char_lm.score_texts(tail_context, texts, Length(texts), 128, tail_scores) <> Length(texts) then
+                Exit;
+        except
+            Exit;
+        end;
+        if Length(tail_scores) <> Length(texts) then Exit;
+        for k := 1 to Length(tail_entries) do
+            if tail_scores[k] >= tail_scores[0] then Exit;
+        Result := False;
+    end;
+
     procedure show(const text, pinyin: string);
     var k: Integer;
     begin
@@ -142014,12 +142228,20 @@ begin
     yielding_entry := False;
     entry_frequency := 0;
     rare_entries := nil;
+    tail_entries := nil;
     if m_dictionary.lookup_isolated_exact_component(query, items) then
         for index := 0 to High(items) do
             if Trim(items[index].comment) <> '' then
                 Continue
             else if get_candidate_text_unit_count(Trim(items[index].text)) = units then
             begin
+                if (items[index].source <> cs_user) and
+                    (items[index].score <= c_short_phrase_tail_entry_weight) and
+                    not nc_long_ablated(la_short_phrase_tail_entry) then
+                begin
+                    tail_entries := tail_entries + [Trim(items[index].text)];
+                    Continue;
+                end;
                 if not nc_long_ablated(la_short_phrase_rare_entry) and
                     is_rare_entry(Trim(items[index].text)) then
                 begin
@@ -142054,8 +142276,15 @@ begin
     else
         context := m_left_context;
     context := context + m_confirmed_text;
-    top_text := Trim(candidates[0].text);
-    top_complete := Trim(candidates[0].comment) = '';
+    // The page's first that is no tail entry: the page as without them.
+    first_at := 0;
+    while (first_at < High(candidates)) and (Trim(candidates[first_at].comment) = '') and
+        is_tail_entry(Trim(candidates[first_at].text)) do
+        Inc(first_at);
+    top_text := Trim(candidates[first_at].text);
+    top_complete := Trim(candidates[first_at].comment) = '';
+    if (Length(tail_entries) > 0) and m_config.debug_mode then
+        m_short_phrase_debug := Format('[sphrase tail=%d first=%d]', [Length(tail_entries), first_at]);
     if top_complete and ((Length(top_text) <> units) or
         (get_candidate_text_unit_count(top_text) <> units) or
         // The user's own choice for this input keeps its place.
@@ -142572,6 +142801,12 @@ begin
         m_short_phrase_key := key;
         m_short_phrase_texts := shown;
         m_short_phrase_paths := shown_paths;
+    end;
+    if (Length(tail_entries) > 0) and tail_entry_wins(shown[0]) then
+    begin
+        if m_config.debug_mode then
+            m_short_phrase_debug := m_short_phrase_debug + '[sphrase tail=wins]';
+        Exit;
     end;
     // Five syllables keep the long page's two complete sentences.
     if units >= c_long_sentence_full_path_min_syllables then complete_limit := units

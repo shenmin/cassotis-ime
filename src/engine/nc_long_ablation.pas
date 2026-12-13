@@ -89,7 +89,33 @@ type
         la_long_context,
         // The long repair's shared-LM gain reads the same text before the
         // input. Ablated, it reads none, as before 2026-12-07.
-        la_repair_lm_context);
+        la_repair_lm_context,
+        // The one-key rerank puts its tail entries (dictionary words of
+        // c_char_lm_completion_tail_weight or less) behind the others, and
+        // they move no other entry's features, first call or lead; the
+        // immediate choice leaves them out while a heavier entry can be
+        // chosen. Ablated, the pool keeps the lookup's order and they compete
+        // in the immediate choice, as before 2026-12-10.
+        la_onekey_tail,
+        // With a context the short-word choice makes the call with the
+        // context for every group and chooses among all of its words by the
+        // average of the context tree and the detail tree
+        // (nc_char_lm_choose_short, 2026-12-12). Ablated, the context-free
+        // view decides at a lead of c_char_lm_short_plain_lead over the next
+        // word and else the context tree decides among all of them, the
+        // detail tree switching at a margin, as before 2026-12-10.
+        la_short_context_always,
+        // An entry of three syllables or more that weighs
+        // c_short_phrase_tail_entry_weight or less does not end the
+        // short-phrase stage on its key; the stage's phrase goes before it
+        // unless the shared LM rates the entry, as a clause, at least as
+        // high. Ablated, any entry ends the stage, as before 2026-12-10.
+        la_short_phrase_tail_entry,
+        // In the long search a span's exact words of two or three syllables
+        // of close weights are ordered by their own word-frequency score as
+        // well (lookup_exact_full_pinyin_cached_local). Ablated, by weight
+        // alone, as from 2026-12-09 to 2026-12-11.
+        la_long_frequency_tiebreak);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -107,7 +133,9 @@ const
         'tab_typed_reading', 'tab_context', 'tab_partial_syllable', 'tab_memory',
         'tab_short_next', 'tab_model_over_dictionary', 'tab_hidden_hint',
         'tab_carry_yield', 'short_phrase_reading', 'long_mid_particle',
-        'long_context', 'repair_lm_context');
+        'long_context', 'repair_lm_context', 'onekey_tail',
+        'short_context_always', 'short_phrase_tail_entry',
+        'long_frequency_tiebreak');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;
