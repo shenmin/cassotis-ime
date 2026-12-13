@@ -9119,8 +9119,8 @@ begin
         (not (
             ((Length(pinyin_key) > 2) and (pinyin_key[Length(pinyin_key)] = 'r') and
                 (Copy(pinyin_key, Length(pinyin_key) - 1, 2) <> 'er') and
-                ((Copy(text_key, Length(text_key), 1) = '儿') or
-                (Copy(text_key, Length(text_key), 1) = '兒')) and
+                ((Copy(text_key, Length(text_key), 1) = #$513F) or
+                (Copy(text_key, Length(text_key), 1) = #$5152)) and
                 is_full_pinyin_key(Copy(pinyin_key, 1, Length(pinyin_key) - 1) + #39 + 'er')) or
             is_full_pinyin_key(pinyin_key))) then
     begin
@@ -9128,8 +9128,8 @@ begin
     end;
     if (Length(pinyin_key) > 2) and (pinyin_key[Length(pinyin_key)] = 'r') and
         (Copy(pinyin_key, Length(pinyin_key) - 1, 2) <> 'er') and
-        ((Copy(text_key, Length(text_key), 1) = '儿') or
-        (Copy(text_key, Length(text_key), 1) = '兒')) and
+        ((Copy(text_key, Length(text_key), 1) = #$513F) or
+        (Copy(text_key, Length(text_key), 1) = #$5152)) and
         is_full_pinyin_key(Copy(pinyin_key, 1, Length(pinyin_key) - 1) + #39 + 'er') then
     begin
         pinyin_key := Copy(pinyin_key, 1, Length(pinyin_key) - 1) + #39 + 'er';

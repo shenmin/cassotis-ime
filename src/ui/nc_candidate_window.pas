@@ -267,7 +267,9 @@ begin
         requested_name := c_default_candidate_font_name;
     end;
 
-    if SameText(requested_name, '霞鹜文楷') and font_family_available('LXGW WenKai') then
+    // #$971E#$9E5C#$6587#$6977 is the font's Chinese name; this unit has no byte order mark, so a literal of
+    // Chinese characters would be read in the system's code page.
+    if SameText(requested_name, #$971E#$9E5C#$6587#$6977) and font_family_available('LXGW WenKai') then
     begin
         Result := 'LXGW WenKai';
         Exit;
