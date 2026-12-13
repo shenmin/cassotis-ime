@@ -25,6 +25,8 @@ type
     end;
 
 function nc_is_shuangpin_scheme(const scheme: TncPinyinInputScheme): Boolean;
+function nc_shuangpin_pair_pinyin(const scheme: TncPinyinInputScheme;
+    const code: string): string;
 function nc_decode_shuangpin(const scheme: TncPinyinInputScheme;
     const raw_text: string): TncShuangpinDecodeResult;
 function nc_get_shuangpin_codes(const scheme: TncPinyinInputScheme;
@@ -76,13 +78,7 @@ const
 
 var
     g_syllables: TArray<string>;
-    g_microsoft_codes: TDictionary<string, string>;
-    g_xiaohe_codes: TDictionary<string, string>;
-    g_ziranma_codes: TDictionary<string, string>;
-    g_sogou_codes: TDictionary<string, string>;
-    g_ziguang_codes: TDictionary<string, string>;
-    g_pinyinjiajia_codes: TDictionary<string, string>;
-    g_zhinengabc_codes: TDictionary<string, string>;
+    g_codes: array[TncPinyinInputScheme] of TDictionary<string, string>;
 
 function nc_is_shuangpin_scheme(const scheme: TncPinyinInputScheme): Boolean;
 begin
@@ -876,6 +872,15 @@ begin
     end;
 end;
 
+// Use the decoder's preferred reading without parsing the entire composition again.
+function nc_shuangpin_pair_pinyin(const scheme: TncPinyinInputScheme;
+    const code: string): string;
+begin
+    Result := '';
+    if (Length(code) = 2) and nc_is_shuangpin_scheme(scheme) then
+        g_codes[scheme].TryGetValue(LowerCase(code), Result);
+end;
+
 procedure initialize_maps;
 var
     list: TStringList;
@@ -884,7 +889,6 @@ var
     code: string;
     syllable: string;
     idx: Integer;
-    code_map: TDictionary<string, string>;
 begin
     list := TStringList.Create;
     try
@@ -900,37 +904,15 @@ begin
         list.Free;
     end;
 
-    g_microsoft_codes := TDictionary<string, string>.Create;
-    g_xiaohe_codes := TDictionary<string, string>.Create;
-    g_ziranma_codes := TDictionary<string, string>.Create;
-    g_sogou_codes := TDictionary<string, string>.Create;
-    g_ziguang_codes := TDictionary<string, string>.Create;
-    g_pinyinjiajia_codes := TDictionary<string, string>.Create;
-    g_zhinengabc_codes := TDictionary<string, string>.Create;
     for scheme := pis_microsoft_shuangpin to High(TncPinyinInputScheme) do
     begin
-        case scheme of
-            pis_microsoft_shuangpin:
-                code_map := g_microsoft_codes;
-            pis_xiaohe_shuangpin:
-                code_map := g_xiaohe_codes;
-            pis_ziranma_shuangpin:
-                code_map := g_ziranma_codes;
-            pis_sogou_shuangpin:
-                code_map := g_sogou_codes;
-            pis_ziguang_shuangpin:
-                code_map := g_ziguang_codes;
-            pis_zhinengabc_shuangpin:
-                code_map := g_zhinengabc_codes;
-        else
-            code_map := g_pinyinjiajia_codes;
-        end;
+        g_codes[scheme] := TDictionary<string, string>.Create;
         for syllable in g_syllables do
         begin
             codes := nc_get_shuangpin_codes(scheme, syllable);
             for code in codes do
             begin
-                add_preferred_code(code_map, code, syllable);
+                add_preferred_code(g_codes[scheme], code, syllable);
             end;
         end;
     end;
@@ -1000,7 +982,6 @@ end;
 function nc_decode_shuangpin(const scheme: TncPinyinInputScheme;
     const raw_text: string): TncShuangpinDecodeResult;
 var
-    code_map: TDictionary<string, string>;
     normalized_raw: string;
     idx: Integer;
     start_idx: Integer;
@@ -1022,23 +1003,6 @@ begin
         Result.canonical_text := raw_text;
         Result.compact_pinyin := LowerCase(StringReplace(raw_text, '''', '', [rfReplaceAll]));
         Exit;
-    end;
-
-    case scheme of
-        pis_microsoft_shuangpin:
-            code_map := g_microsoft_codes;
-        pis_xiaohe_shuangpin:
-            code_map := g_xiaohe_codes;
-        pis_ziranma_shuangpin:
-            code_map := g_ziranma_codes;
-        pis_sogou_shuangpin:
-            code_map := g_sogou_codes;
-        pis_ziguang_shuangpin:
-            code_map := g_ziguang_codes;
-        pis_zhinengabc_shuangpin:
-            code_map := g_zhinengabc_codes;
-    else
-        code_map := g_pinyinjiajia_codes;
     end;
 
     normalized_raw := LowerCase(raw_text);
@@ -1069,7 +1033,7 @@ begin
             unit_value.raw_length := Length(code);
             unit_value.force_boundary_before := boundary_pending;
             boundary_pending := False;
-            unit_value.complete := code_map.TryGetValue(code, unit_value.pinyin);
+            unit_value.complete := g_codes[scheme].TryGetValue(code, unit_value.pinyin);
             if not unit_value.complete then
             begin
                 unit_value.pinyin := expand_pending_initial(scheme, code[1]);
@@ -1182,16 +1146,18 @@ begin
     Result := (segment_length > 0) and Odd(segment_length);
 end;
 
+procedure finalize_maps;
+var
+    scheme: TncPinyinInputScheme;
+begin
+    for scheme := pis_microsoft_shuangpin to High(TncPinyinInputScheme) do
+        g_codes[scheme].Free;
+end;
+
 initialization
     initialize_maps;
 
 finalization
-    g_zhinengabc_codes.Free;
-    g_pinyinjiajia_codes.Free;
-    g_ziguang_codes.Free;
-    g_sogou_codes.Free;
-    g_ziranma_codes.Free;
-    g_xiaohe_codes.Free;
-    g_microsoft_codes.Free;
+    finalize_maps;
 
 end.

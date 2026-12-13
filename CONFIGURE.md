@@ -58,6 +58,8 @@ Double Pinyin follows these rules:
 
 - Changing the scheme takes effect immediately and clears any active composition to avoid mixing layouts.
 - Candidate lookup and user learning use decoded canonical Full Pinyin, so all Pinyin schemes share ranking and user data.
+- The candidate window shows the typed keys by default. With a Double Pinyin scheme selected under Settings > General, the **双拼显示全拼音节** check box beside the scheme list shows the decoded syllables instead: in Xiaohe, `svj` shows `sui j`, and `sui ji` once `i` is typed. An invalid pair stays as typed and is marked red.
+- Backspace still deletes one key at a time, and Enter still commits the typed keys rather than the expanded Full Pinyin.
 - An apostrophe explicitly separates syllables. In Microsoft, Sogou, and Ziguang Double Pinyin, semicolon represents the `ing` final only as the second key of a pair; elsewhere it remains punctuation.
 - Zhineng ABC Double Pinyin puts `zh`, `ch`, and `sh` on `a`, `e`, and `v`, and every zero-initial syllable begins with `o` (`ol` = ai, `or` = er). `üe` shares the `m` key with `ue` (`lm` = lüe, `lv` = lü).
 - The status widget uses `拼`, `微`, `鹤`, `自`, `搜`, `紫`, `加`, and `智` for Full Pinyin, Microsoft, Xiaohe, Ziranma, Sogou, Ziguang, Pinyin Jiajia, and Zhineng ABC respectively, and `五` for Wubi mixed input.
@@ -120,6 +122,7 @@ Codes contain 1–32 ASCII letters and are case-insensitive. Full Pinyin and Dou
 | `candidate_font_name` | Candidate font | Installed font family | `Microsoft YaHei UI` | Can also be selected in Settings. |
 | `candidate_font_size` | Candidate font size | `7` through `18` | `12` | Settings uses predefined levels; INI values are clamped to the valid range. |
 | `candidate_page_size` | Candidates per page | `3` through `9` | `9` | Changes page size without reducing the total candidate pool. |
+| `shuangpin_full_pinyin` | Show Double Pinyin as full syllables | `true` / `false` | `false` | In Double Pinyin only, the Pinyin line of the candidate window shows the decoded syllables separated by spaces; apostrophes typed by the user are kept. |
 | `candidate_vertical` | Vertical candidate list | `true` / `false` | `false` | One candidate per line, current page only; Up/Down move one item at a time and the page keys turn pages. When on, rows no longer expand on paging (`candidate_expand_on_paging` reads as `false`). In the settings it and the next option are one choice, **排列** (Layout): horizontal, horizontal with rows expanded on paging, or vertical. |
 | `candidate_expand_on_paging` | Expand candidate rows when paging | `true` / `false` | `false` | Press Up/Down or page forward to expand up to three pages. Up/Down and page keys move between rows while keeping the selected number, or selecting the last item if the target row is shorter. Up on the first row expands without wrapping to the last page. Left/Right still move by one item. Only the active row shows numbers; other rows reserve the same space so words do not shift when switching rows. Number keys select from the active row only; the Tab area is unchanged. |
 | `candidate_color_scheme` | Candidate window theme | `clear-white` / `moon-white` / `celadon` / `clear-blue` / `pine-ink` / `indigo-night` | `clear-white` | Corresponds to the six built-in light and dark themes. |
@@ -218,6 +221,7 @@ candidate_font_size=12
 candidate_page_size=9
 candidate_expand_on_paging=false
 candidate_vertical=false
+shuangpin_full_pinyin=false
 candidate_color_scheme=clear-white
 input_mode_hint=true
 candidate_at_input_start=true

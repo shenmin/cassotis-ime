@@ -363,6 +363,7 @@ Cassotis IME（言泉输入法）是一款面向 Windows 10/11 的开源中文�
 
 重点配置项包括：
 - 输入方案（全拼 / 微软双拼 / 小鹤双拼 / 自然码双拼 / 搜狗双拼 / 紫光双拼 / 拼音加加 / 智能ABC双拼 / 五笔混输：`[engine]` 的 `wubi_mixed`，重码按上下文排序为 `wubi_context_order`）
+- 双拼显示全拼音节（如小鹤双拼输入 `svji`，候选窗显示 `sui ji`；`[appearance]` 的 `shuangpin_full_pinyin`，默认关闭）
 - 简/繁体切换（`variant`）
 - 全角 / 标点模式
 - 连续输入数字后句号是否改为小数点（`decimal_period_after_digit`）

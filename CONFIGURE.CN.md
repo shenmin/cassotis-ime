@@ -58,6 +58,8 @@
 
 - 修改方案后立即生效，并清空未上屏内容，避免混用新旧键位。
 - 候选查询和用户学习统一使用解码后的标准全拼，因此所有拼音方案共享候选排序和用户数据。
+- 默认显示原始编码。在“设置 > 常规”选择双拼方案后，可勾选“输入方案”右侧的“双拼显示全拼音节”。以小鹤双拼为例，输入 `svj` 时显示 `sui j`，补上 `i` 后显示 `sui ji`。无效的双键编码保留原样并标红。
+- 退格仍逐键删除，按 Enter 仍上屏原始输入码，而不是展开后的全拼。
 - 单引号可显式分隔音节。微软、搜狗和紫光双拼中的分号仅在作为双拼码第二键时表示 `ing`，其他位置仍作为标点。
 - 智能ABC双拼的 `zh`、`ch`、`sh` 在 `a`、`e`、`v` 键，零声母音节固定以 `o` 开头（`ol` = ai，`or` = er）。`üe` 与 `ue` 同在 `m` 键（`lm` = lüe，`lv` = lü）。
 - 状态浮窗以 `拼`、`微`、`鹤`、`自`、`搜`、`紫`、`加`、`智` 分别表示全拼、微软、小鹤、自然码、搜狗、紫光、拼音加加和智能ABC，以 `五` 表示五笔混输。
@@ -120,6 +122,7 @@
 | `candidate_font_name` | 候选字体 | 已安装字体名称 | `Microsoft YaHei UI` | 也可在设置界面选择。 |
 | `candidate_font_size` | 候选字号 | `7` 至 `18` | `12` | 设置界面使用预设档位；INI 中的值会限制到有效范围。 |
 | `candidate_page_size` | 每页候选数 | `3` 至 `9` | `9` | 只改变每页显示数量，不改变候选池总数。 |
+| `shuangpin_full_pinyin` | 双拼显示全拼音节 | `true` / `false` | `false` | 仅在双拼模式下展开候选窗拼音行，音节间以空格分隔，手动输入的隔音符保留。 |
 | `candidate_vertical` | 竖排候选 | `true` / `false` | `false` | 每个候选占一行，只显示当前页；上下箭头逐项移动，翻页键翻页。开启后不再翻页展开多行（`candidate_expand_on_paging` 视为 `false`）。设置界面中与下一项合为“排列”：横排、横排且翻页时展开多行、竖排。 |
 | `candidate_expand_on_paging` | 翻页时展开多行候选 | `true` / `false` | `false` | 按上下箭头或向后翻页即可展开，最多同时显示三页；上下箭头和翻页键切换行并保留选中编号，目标行不足时选中最后一项，左右箭头仍逐项移动。第一页按上箭头也会展开，但不循环到末页。仅当前行显示数字，其他行保留数字占位，切换行时字词位置不变。数字选词只作用于当前行，Tab 区保持不变。 |
 | `candidate_color_scheme` | 候选窗配色 | `clear-white` / `moon-white` / `celadon` / `clear-blue` / `pine-ink` / `indigo-night` | `clear-white` | 对应六套内置浅色及深色主题。 |
@@ -218,6 +221,7 @@ candidate_font_size=12
 candidate_page_size=9
 candidate_expand_on_paging=false
 candidate_vertical=false
+shuangpin_full_pinyin=false
 candidate_color_scheme=clear-white
 input_mode_hint=true
 candidate_at_input_start=true

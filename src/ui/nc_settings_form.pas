@@ -250,6 +250,7 @@ type
         m_chk_full_width_mode: TncModernCheckBox;
         m_chk_auto_english: TncModernCheckBox;
         m_chk_wubi_context_order: TncModernCheckBox;
+        m_chk_shuangpin_full_pinyin: TncModernCheckBox;
         m_chk_tab_memory: TncModernCheckBox;
         m_chk_emoji_candidates: TncModernCheckBox;
         m_chk_show_status_widget: TncModernCheckBox;
@@ -354,7 +355,7 @@ type
         procedure update_apply_button;
         procedure update_logging_controls;
         procedure update_punctuation_controls;
-        procedure update_wubi_controls;
+        procedure update_scheme_controls;
         procedure update_fuzzy_pinyin_controls;
         procedure on_fuzzy_pinyin_enabled_click(Sender: TObject);
         procedure load_from_config;
@@ -606,6 +607,8 @@ resourcestring
     SEmojiCandidatesHint = '有对应表情（emoji）的词，后面跟着显示表情，每页最多两个；' +
         '选中表情只上屏表情本身。';
     SCheckWubiContextOrder = '重码按上下文排序';
+    SCheckShuangpinFullPinyin = '双拼显示全拼音节';
+    SShuangpinFullPinyinHint = '在候选窗中显示完整拼音，例如小鹤双拼 svji 显示为 sui ji。回车仍上屏原始编码。';
     SWubiContextOrderHint = '五笔混输时生效：有前文时，语言模型把最合前文的重码排到首位，' +
         '其余保持码表顺序；不选则始终按码表顺序。';
     SFuzzyPinyinHint = '勾选的每组读音可以互相代替，例如勾选 z / zh 后，输入 zi 也能找到“知”。';
@@ -2506,6 +2509,7 @@ begin
     update_check_box_metrics(m_chk_full_width_mode);
     update_check_box_metrics(m_chk_auto_english);
     update_check_box_metrics(m_chk_wubi_context_order);
+    update_check_box_metrics(m_chk_shuangpin_full_pinyin);
     update_check_box_metrics(m_chk_tab_memory);
     update_check_box_metrics(m_chk_emoji_candidates);
     update_check_box_metrics(m_chk_decimal_period_after_digit);
@@ -2820,6 +2824,14 @@ begin
     m_chk_wubi_context_order.Width := input_group.ClientWidth -
         m_chk_wubi_context_order.Left - scale_ui(c_label_left);
     m_chk_wubi_context_order.Anchors := [akLeft, akTop, akRight];
+    m_chk_shuangpin_full_pinyin := create_check_box(Self, input_group, top,
+        SCheckShuangpinFullPinyin, mark_dirty);
+    m_chk_shuangpin_full_pinyin.Name := 'ShuangpinFullPinyin';
+    m_chk_shuangpin_full_pinyin.Hint := SShuangpinFullPinyinHint;
+    m_chk_shuangpin_full_pinyin.ShowHint := True;
+    m_chk_shuangpin_full_pinyin.BoundsRect := m_chk_wubi_context_order.BoundsRect;
+    m_chk_shuangpin_full_pinyin.Anchors := m_chk_wubi_context_order.Anchors;
+    m_chk_shuangpin_full_pinyin.Visible := False;
 
     top := next_row_top(top);
     create_label(Self, input_group, SLabelInputOptions, top);
@@ -4803,11 +4815,21 @@ begin
     mark_dirty(Sender);
 end;
 
-procedure TncSettingsForm.update_wubi_controls;
+procedure TncSettingsForm.update_scheme_controls;
+var
+    idx: Integer;
+    shuangpin: Boolean;
 begin
-    if (m_chk_wubi_context_order <> nil) and (m_combo_pinyin_input_scheme <> nil) then
-        m_chk_wubi_context_order.Enabled :=
-            m_combo_pinyin_input_scheme.ItemIndex = c_wubi_mixed_scheme_item;
+    if m_combo_pinyin_input_scheme = nil then Exit;
+    idx := m_combo_pinyin_input_scheme.ItemIndex;
+    shuangpin := (idx >= Ord(pis_microsoft_shuangpin)) and (idx < c_wubi_mixed_scheme_item);
+    if m_chk_wubi_context_order <> nil then
+    begin
+        m_chk_wubi_context_order.Visible := not shuangpin;
+        m_chk_wubi_context_order.Enabled := idx = c_wubi_mixed_scheme_item;
+    end;
+    if m_chk_shuangpin_full_pinyin <> nil then
+        m_chk_shuangpin_full_pinyin.Visible := shuangpin;
 end;
 
 procedure TncSettingsForm.mark_dirty(Sender: TObject);
@@ -4815,7 +4837,7 @@ begin
     m_dirty := True;
     update_logging_controls;
     update_punctuation_controls;
-    update_wubi_controls;
+    update_scheme_controls;
     update_apply_button;
 end;
 
@@ -4968,8 +4990,9 @@ begin
         m_chk_full_width_mode.Checked := default_engine_config.full_width_mode;
         m_chk_auto_english.Checked := default_engine_config.auto_english;
         m_chk_wubi_context_order.Checked := default_engine_config.wubi_context_order;
+        m_chk_shuangpin_full_pinyin.Checked := default_engine_config.shuangpin_full_pinyin;
         m_chk_emoji_candidates.Checked := default_engine_config.emoji_candidates;
-        update_wubi_controls;
+        update_scheme_controls;
     end
     else if m_page_control.ActivePage = m_tab_appearance then
     begin
@@ -5601,9 +5624,11 @@ begin
         m_chk_auto_english.Checked := m_engine_config.auto_english;
     if m_chk_wubi_context_order <> nil then
         m_chk_wubi_context_order.Checked := m_engine_config.wubi_context_order;
+    if m_chk_shuangpin_full_pinyin <> nil then
+        m_chk_shuangpin_full_pinyin.Checked := m_engine_config.shuangpin_full_pinyin;
     if m_chk_emoji_candidates <> nil then
         m_chk_emoji_candidates.Checked := m_engine_config.emoji_candidates;
-    update_wubi_controls;
+    update_scheme_controls;
     load_custom_phrase_controls(m_engine_config.custom_phrases);
     if m_chk_show_status_widget <> nil then
     begin
@@ -5800,6 +5825,7 @@ begin
     next_config.full_width_mode := m_chk_full_width_mode.Checked;
     next_config.auto_english := m_chk_auto_english.Checked;
     next_config.wubi_context_order := m_chk_wubi_context_order.Checked;
+    next_config.shuangpin_full_pinyin := m_chk_shuangpin_full_pinyin.Checked;
     next_config.emoji_candidates := m_chk_emoji_candidates.Checked;
     next_config.tab_memory := m_chk_tab_memory.Checked;
     next_config.input_mode_hint := m_chk_input_mode_hint.Checked;

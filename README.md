@@ -363,6 +363,7 @@ Default config file:
 
 Important options include:
 - Input scheme (Full Pinyin / Microsoft Double Pinyin / Xiaohe Double Pinyin / Ziranma Double Pinyin / Sogou Double Pinyin / Ziguang Double Pinyin / Pinyin Jiajia / Zhineng ABC Double Pinyin / Wubi mixed input: `wubi_mixed` in `[engine]`, with `wubi_context_order` for the contextual order of duplicate codes)
+- Show full syllables in the candidate window for Double Pinyin (e.g. Xiaohe `svji` shows `sui ji`; `shuangpin_full_pinyin` in `[appearance]`, off by default)
 - simplified/traditional variant switching (`variant`)
 - full-width / punctuation mode
 - whether a full stop typed after consecutive digits becomes a decimal point (`decimal_period_after_digit`)

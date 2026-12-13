@@ -70,6 +70,7 @@ type
         m_page_label: TLabel;
         m_preedit_label: TLabel;
         m_preedit_diagnostics: TncPinyinInputDiagnostics;
+        m_shuangpin_full_pinyin: Boolean;
         m_preedit_spans: TncPinyinDiagnosticSpans;
         m_border_color: TColor;
         m_color_scheme: Integer;
@@ -169,7 +170,8 @@ type
         procedure prepare_for_anchor(const anchor: TPoint);
         destructor Destroy; override;
         procedure apply_appearance(const font_name: string; const font_size: Integer;
-            const color_scheme: Integer; const vertical: Boolean = False);
+            const color_scheme: Integer; const vertical: Boolean = False;
+            const shuangpin_full_pinyin: Boolean = False);
         procedure prepare_preview(const dpi: Integer;
             const minimum_client_width: Integer = 0);
         procedure update_candidates(const candidates: TncCandidateList; const page_index: Integer; const page_count: Integer;
@@ -1152,13 +1154,14 @@ begin
 end;
 
 procedure TncCandidateWindow.apply_appearance(const font_name: string; const font_size: Integer;
-    const color_scheme: Integer; const vertical: Boolean);
+    const color_scheme: Integer; const vertical, shuangpin_full_pinyin: Boolean);
 var
     effective_font_name: string;
     effective_font_size: Integer;
     effective_color_scheme: Integer;
     effective_color_theme: TncCandidateColorTheme;
 begin
+    m_shuangpin_full_pinyin := shuangpin_full_pinyin;
     effective_font_name := resolve_candidate_font_name(font_name);
     effective_color_scheme := nc_normalize_candidate_color_scheme(color_scheme);
     effective_color_theme := nc_candidate_color_theme(effective_color_scheme);
@@ -2274,11 +2277,13 @@ var
     displayed: TncCandidateList;
     show_raw: Boolean;
     shown_pages: TncCandidatePages;
-    hint: string;
+    hint, shown_preedit: string;
 begin
     m_generation := generation;
     m_candidate_selection_keys := selection_keys;
-    if (m_preedit_label.Caption <> preedit_text) or (Length(pages) <= 1) then
+    m_preedit_spans := m_preedit_diagnostics.prepare(preedit_text, pinyin_scheme,
+        quick_input_active or (raw_input_text <> ''), m_shuangpin_full_pinyin, shown_preedit);
+    if (m_preedit_label.Caption <> shown_preedit) or (Length(pages) <= 1) then
         m_horizontal_placement := Default(TncCandidateHorizontalPlacement);
     m_active_page_index := page_index;
     m_debug_mode := debug_mode;
@@ -2441,18 +2446,8 @@ begin
     end;
     m_page_label.Visible := False;
 
-    m_preedit_spans := m_preedit_diagnostics.check(preedit_text, pinyin_scheme,
-        quick_input_active or (raw_input_text <> ''));
-    if preedit_text <> '' then
-    begin
-        m_preedit_label.Caption := preedit_text;
-        m_show_preedit_text := True;
-    end
-    else
-    begin
-        m_preedit_label.Caption := '';
-        m_show_preedit_text := False;
-    end;
+    m_preedit_label.Caption := shown_preedit;
+    m_show_preedit_text := shown_preedit <> '';
     m_preedit_label.Visible := False;
 
     if (m_candidate_lines.Count = 0) and

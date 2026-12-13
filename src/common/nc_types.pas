@@ -305,6 +305,7 @@ type
         // The candidate window stays at the start of the text being typed for
         // the whole input, instead of following the caret behind it.
         candidate_at_input_start: Boolean;
+        shuangpin_full_pinyin: Boolean;
         debug_mode: Boolean;
         dictionary_variant: TncDictionaryVariant;
         shortcuts: TncShortcutConfig;

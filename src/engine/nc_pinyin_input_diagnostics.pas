@@ -8,7 +8,7 @@ uses
 type
     TncPinyinDiagnosticKind = (pdk_invalid, pdk_repeated_vowel);
     TncPinyinDiagnosticSpan = record
-        start_index: Integer; // Zero-based offsets in the original preedit text.
+        start_index: Integer; // Zero-based offset in the displayed preedit text.
         length: Integer;
         kind: TncPinyinDiagnosticKind;
     end;
@@ -18,10 +18,15 @@ type
     private
         m_cached: Boolean;
         m_quick_input_active: Boolean;
+        m_expand_shuangpin: Boolean;
         m_text: string;
+        m_display_text: string;
         m_scheme: TncPinyinInputScheme;
         m_spans: TncPinyinDiagnosticSpans;
     public
+        function prepare(const raw_text: string; const scheme: TncPinyinInputScheme;
+            const quick_input_active, expand_shuangpin: Boolean;
+            out display_text: string): TncPinyinDiagnosticSpans;
         function check(const raw_text: string;
             const scheme: TncPinyinInputScheme;
             const quick_input_active: Boolean = False): TncPinyinDiagnosticSpans;
@@ -56,14 +61,11 @@ type
 
 var
     g_spelling: TArray<TncSpellingNode>;
-    g_double_codes: array[TncPinyinInputScheme, 0..26, 0..26] of Boolean;
 
 function key_index(const value: Char): Integer;
 begin
     if (value >= 'a') and (value <= 'z') then
         Result := Ord(value) - Ord('a')
-    else if value = ';' then
-        Result := 26
     else
         Result := -1;
 end;
@@ -91,10 +93,8 @@ end;
 
 procedure initialize_spellings;
 var
-    syllables, codes: TArray<string>;
-    syllable, code: string;
-    scheme: TncPinyinInputScheme;
-    first, last: Integer;
+    syllables: TArray<string>;
+    syllable: string;
 begin
     SetLength(g_spelling, 1);
     syllables := nc_get_shuangpin_syllables;
@@ -107,18 +107,6 @@ begin
         if (Length(syllable) >= 2) and CharInSet(syllable[1], ['j', 'q', 'x']) and
             (syllable[2] = 'u') then
             add_spelling(syllable[1] + 'v' + Copy(syllable, 3, MaxInt));
-        for scheme := pis_microsoft_shuangpin to High(TncPinyinInputScheme) do
-        begin
-            codes := nc_get_shuangpin_codes(scheme, syllable);
-            for code in codes do
-                if Length(code) = 2 then
-                begin
-                    first := key_index(code[1]);
-                    last := key_index(code[2]);
-                    if (first >= 0) and (last >= 0) then
-                        g_double_codes[scheme, first, last] := True;
-                end;
-        end;
     end;
 end;
 
@@ -248,43 +236,59 @@ begin
     end;
 end;
 
-procedure check_double_pinyin(const text: string; const scheme: TncPinyinInputScheme;
-    var marks: TArray<Integer>);
+procedure check_double_pinyin(const raw_text: string; const scheme: TncPinyinInputScheme;
+    const expand: Boolean; var display_text: string; var marks: TArray<Integer>);
 var
-    idx, first, last: Integer;
+    idx, offset, count: Integer;
+    syllable: string;
+    invalid: Boolean;
 begin
-    idx := 0;
-    while idx < Length(text) do
+    if expand then display_text := '';
+    idx := 1;
+    while idx <= Length(raw_text) do
     begin
-        if text[idx + 1] = '''' then
+        if raw_text[idx] = '''' then
         begin
+            if expand then display_text := display_text + '''';
             Inc(idx);
             Continue;
         end;
-        first := key_index(text[idx + 1]);
-        if (idx + 1 < Length(text)) and (text[idx + 2] <> '''') then
+        if (idx < Length(raw_text)) and (raw_text[idx + 1] <> '''') then
         begin
-            last := key_index(text[idx + 2]);
-            if (first < 0) or (last < 0) or
-                (not g_double_codes[scheme, first, last]) then
-            begin
-                marks[idx] := Ord(pdk_invalid) + 1;
-                marks[idx + 1] := Ord(pdk_invalid) + 1;
-            end;
-            Inc(idx, 2);
+            count := 2;
+            syllable := nc_shuangpin_pair_pinyin(scheme, Copy(raw_text, idx, count));
+            invalid := syllable = '';
         end
         else
         begin
             // A single alphabetic key is a pending initial, including before '.
-            if (first < 0) or (first = 26) then marks[idx] := Ord(pdk_invalid) + 1;
-            Inc(idx);
+            count := 1;
+            syllable := '';
+            invalid := raw_text[idx] = ';';
         end;
+        offset := idx - 1;
+        if expand then
+        begin
+            if (idx > 1) and (raw_text[idx - 1] <> '''') then
+                display_text := display_text + ' ';
+            offset := Length(display_text);
+            if syllable = '' then syllable := Copy(raw_text, idx, count);
+            display_text := display_text + syllable;
+        end;
+        if invalid then
+        begin
+            // Invalid keys stay verbatim, but earlier syllables may have grown.
+            SetLength(marks, offset + count);
+            marks[offset] := Ord(pdk_invalid) + 1;
+            if count = 2 then marks[offset + 1] := Ord(pdk_invalid) + 1;
+        end;
+        Inc(idx, count);
     end;
 end;
 
-function nc_check_pinyin_input(const raw_text: string;
-    const scheme: TncPinyinInputScheme;
-    const quick_input_active: Boolean): TncPinyinDiagnosticSpans;
+function prepare_preedit(const raw_text: string; const scheme: TncPinyinInputScheme;
+    const quick_input_active, expand_shuangpin: Boolean;
+    out display_text: string): TncPinyinDiagnosticSpans;
 var
     text: string;
     marks: TArray<Integer>;
@@ -292,6 +296,7 @@ var
     idx, finish, span_count: Integer;
 begin
     Result := nil;
+    display_text := raw_text;
     if (raw_text = '') or (Length(raw_text) > c_max_diagnostic_length) then Exit;
     if quick_input_active then Exit;
     text := LowerCase(raw_text);
@@ -301,11 +306,13 @@ begin
     for ch in text do
         if not CharInSet(ch, ['a'..'z', '''']) and
             not (nc_is_shuangpin_scheme(scheme) and (ch = ';')) then Exit;
-    SetLength(marks, Length(text));
     if nc_is_shuangpin_scheme(scheme) then
-        check_double_pinyin(text, scheme, marks)
+        check_double_pinyin(raw_text, scheme, expand_shuangpin, display_text, marks)
     else
+    begin
+        SetLength(marks, Length(text));
         check_full_pinyin(text, marks);
+    end;
     idx := 0;
     while idx < Length(marks) do
     begin
@@ -325,19 +332,40 @@ begin
     end;
 end;
 
+function nc_check_pinyin_input(const raw_text: string;
+    const scheme: TncPinyinInputScheme;
+    const quick_input_active: Boolean): TncPinyinDiagnosticSpans;
+var
+    display_text: string;
+begin
+    Result := prepare_preedit(raw_text, scheme, quick_input_active, False, display_text);
+end;
+
 function TncPinyinInputDiagnostics.check(const raw_text: string;
     const scheme: TncPinyinInputScheme;
     const quick_input_active: Boolean): TncPinyinDiagnosticSpans;
+var
+    display_text: string;
+begin
+    Result := prepare(raw_text, scheme, quick_input_active, False, display_text);
+end;
+
+function TncPinyinInputDiagnostics.prepare(const raw_text: string;
+    const scheme: TncPinyinInputScheme; const quick_input_active, expand_shuangpin: Boolean;
+    out display_text: string): TncPinyinDiagnosticSpans;
 begin
     if (not m_cached) or (m_text <> raw_text) or (m_scheme <> scheme) or
-        (m_quick_input_active <> quick_input_active) then
+        (m_quick_input_active <> quick_input_active) or (m_expand_shuangpin <> expand_shuangpin) then
     begin
-        m_spans := nc_check_pinyin_input(raw_text, scheme, quick_input_active);
+        m_spans := prepare_preedit(raw_text, scheme, quick_input_active, expand_shuangpin,
+            m_display_text);
         m_quick_input_active := quick_input_active;
+        m_expand_shuangpin := expand_shuangpin;
         m_text := raw_text;
         m_scheme := scheme;
         m_cached := True;
     end;
+    display_text := m_display_text;
     Result := Copy(m_spans);
 end;
 
