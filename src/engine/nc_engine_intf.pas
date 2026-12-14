@@ -140291,12 +140291,48 @@ var
     scores: TArray<Double>;
     moved: TncCandidateList;
     moved_paths: TArray<string>;
-    key, text, head, tail: string;
+    key, text, head, tail, trace_line: string;
     idx, count, window, tail_length, best, other: Integer;
     used: TArray<Boolean>;
-    known, traditional: Boolean;
+    known, traditional, sharing: Boolean;
     value: Single;
     window_texts, window_forms: TArray<string>;
+
+    // The model scores a character whatever it reads: 会 after 已经6个5 has
+    // the probability of hui, and typed kuai it came second (the user,
+    // 2026-12-14). The typed reading takes its share of it: the log of
+    // exp(k w) over the sum of exp(k w) of the character's readings, w the
+    // heaviest weight of each and k the weight's own scale here (100 of weight
+    // 0.58 nats). 0 for a character of one reading or one the dictionary does
+    // not read so. Replayed on single characters of text the LM never saw
+    // (tools/single_char_order_replay.py), a share at this strength gained the
+    // most first choices; twice as strong began to cost them.
+    function reading_share_nats(const candidate_text: string): Double;
+    var
+        readings: TArray<string>;
+        weights: TArray<Integer>;
+        at, typed, top: Integer;
+        sum: Double;
+    begin
+        Result := 0;
+        if not m_dictionary.get_reading_weights(candidate_text, readings, weights) or
+            (Length(readings) < 2) then
+            Exit;
+        typed := -1;
+        top := weights[0];
+        for at := 0 to High(readings) do
+        begin
+            if readings[at] = LowerCase(query) then
+                typed := at;
+            top := Max(top, weights[at]);
+        end;
+        if typed < 0 then
+            Exit;
+        sum := 0;
+        for at := 0 to High(weights) do
+            sum := sum + Exp(c_single_char_weight_nats * (weights[at] - top));
+        Result := c_single_char_weight_nats * (weights[typed] - top) - Ln(sum);
+    end;
 
     function asked_index(const asked_text: string): Integer;
     begin
@@ -140399,6 +140435,7 @@ begin
     end;
 
     SetLength(scores, count);
+    sharing := not nc_long_ablated(la_single_char_reading_share);
     for idx := 0 to count - 1 do
     begin
         value := m_single_char_lm_logp[asked_index(texts[idx])];
@@ -140408,6 +140445,23 @@ begin
         if m_candidates[slots[idx]].has_dict_weight then
             scores[idx] := scores[idx] + c_single_char_weight_nats *
                 m_candidates[slots[idx]].dict_weight;
+        if sharing then
+            scores[idx] := scores[idx] + reading_share_nats(texts[idx]);
+    end;
+    // The short runner's trace (CASSOTIS_SHORT_TRACE): each character with the
+    // model's score and its weight, for replaying the order offline.
+    if Assigned(nc_char_lm_short_trace) then
+    begin
+        trace_line := 'SINGLE'#9 + LowerCase(query) + #9;
+        for idx := 0 to count - 1 do
+        begin
+            if idx > 0 then
+                trace_line := trace_line + ' ';
+            trace_line := trace_line + texts[idx] + ':' +
+                FloatToStr(m_single_char_lm_logp[asked_index(texts[idx])], TFormatSettings.Invariant) + ':' +
+                IntToStr(IfThen(m_candidates[slots[idx]].has_dict_weight, m_candidates[slots[idx]].dict_weight, -1));
+        end;
+        nc_char_lm_short_trace(trace_line);
     end;
     SetLength(used, count);
     SetLength(moved, count);
@@ -141451,6 +141505,11 @@ var
     word_weights: TArray<TArray<TArray<Integer>>>;
     strong_chars, draft_readings: TArray<Integer>;
     draft_parts: TArray<TArray<Integer>>;
+    // Drafts that write a name of the LM's training novels: drafts only
+    // where no other text is (text_writes_fiction_name).
+    named_drafts: TArray<string>;
+    named_strong, named_readings: TArray<Integer>;
+    named_parts: TArray<TArray<Integer>>;
     deficits: TArray<Single>;
     // For the debug text: the character the LM preferred at a draft's weakest boundary.
     deficit_chars: TArray<string>;
@@ -141473,7 +141532,7 @@ var
     reading_cuts: TArray<TArray<TArray<Integer>>>;
     items: TncCandidateList;
     scores, plain_scores, corrected_scores: TArray<Single>;
-    judged, misread: Boolean;
+    judged, misread, named: Boolean;
     best_plain: Single;
     best_index: Integer;
     order: TArray<Integer>;
@@ -141613,6 +141672,23 @@ var
         // Nor is a text whose words read the keys otherwise, which the shared
         // LM scores by what it says (先着地 for "xianzhede" says 着地, zhaodi).
         if m_dictionary.text_misreads_typed_syllables(text, keys, parts) then Exit;
+        // A text that writes a name of the LM's training novels, which the LM
+        // likes for no reason the input gives (范闲的 for "fanxiande", 范 a
+        // character of fan and 闲的 a word; text_writes_fiction_name), is a
+        // draft only where every text is such a one (真轮不上你, the page's own
+        // phrase and the only draft, where 真轮 is a name of a novel).
+        if not nc_long_ablated(la_short_phrase_fiction_name) and
+            m_dictionary.text_writes_fiction_name(text) then
+        begin
+            for k := 0 to High(named_drafts) do
+                if named_drafts[k] = text then Exit;
+            named_drafts := named_drafts + [text];
+            named_strong := named_strong + [strong_count];
+            named_readings := named_readings + [reading];
+            if Length(parts) > 1 then named_parts := named_parts + [parts]
+            else named_parts := named_parts + [nil];
+            Exit;
+        end;
         drafts := drafts + [text];
         strong_chars := strong_chars + [strong_count];
         draft_readings := draft_readings + [reading];
@@ -142440,6 +142516,13 @@ begin
             end;
         if Length(drafts) = 0 then
         begin
+            drafts := named_drafts;
+            strong_chars := named_strong;
+            draft_readings := named_readings;
+            draft_parts := named_parts;
+        end;
+        if Length(drafts) = 0 then
+        begin
             if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=draft]';
             Exit;
         end;
@@ -142627,6 +142710,16 @@ begin
         misread := (rc = 1) and (Length(corrected) = units) and (corrected <> draft) and
             m_dictionary.text_misreads_typed_syllables(corrected, readings[chosen_reading], nil);
         if misread then rc := 0;
+        // And one that writes a name of the LM's training novels where the
+        // draft writes none: the correction is the shared LM's model read
+        // with the syllables, and both learned the names of the novels
+        // (配置嘛 into 裴之嘛 for "peizhima", the shared LM 2.9 nats above the
+        // draft).
+        named := (rc = 1) and (Length(corrected) = units) and (corrected <> draft) and
+            not nc_long_ablated(la_short_phrase_fiction_name) and
+            m_dictionary.text_writes_fiction_name(corrected) and
+            not m_dictionary.text_writes_fiction_name(draft);
+        if named then rc := 0;
         // How far the shared LM itself rates the correction's text below its
         // draft, when that text was one of the drafts (-1: it was not).
         corrected_gap := -1;
@@ -142684,10 +142777,10 @@ begin
             for index := 0 to High(draft_parts[order[0]]) do
                 prefix := prefix + IntToStr(draft_parts[order[0]][index]);
             m_short_phrase_debug := Format(
-                '[sphrase rc=%d gain=%.2f n=%d lm=%d top=%d lead=%.2f cgap=%.2f alts=%s draft=%s text=%s reading=%d/%d cut=%s syl=%s judged=%d misread=%d]',
+                '[sphrase rc=%d gain=%.2f n=%d lm=%d top=%d lead=%.2f cgap=%.2f alts=%s draft=%s text=%s reading=%d/%d cut=%s syl=%s judged=%d misread=%d named=%d]',
                 [rc, gain, Length(drafts), scored, Ord(top_complete), lead, corrected_gap,
                 alternatives, draft, corrected, chosen_reading, Length(readings), prefix, spelled,
-                Ord(judged), Ord(misread)]);
+                Ord(judged), Ord(misread), Ord(named)]);
         end;
         // Without the model's answer nothing is written into the page.
         if rc < 0 then Exit;

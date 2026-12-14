@@ -209,6 +209,17 @@ type
           tells. }
         function text_misreads_typed_syllables(const text: string;
             const typed: TArray<string>; const parts: TArray<Integer>): Boolean; virtual;
+        { Whether a text writes a name (or a term) of the character LM's
+          training novels as such: a pair of characters of the novels that the
+          dictionary holds in no word of the text, and whose characters do not
+          both belong to other words of it (裴之嘛, where 配置嘛 was meant).
+          False where nothing tells. }
+        function text_writes_fiction_name(const text: string): Boolean; virtual;
+        { A text's readings in the base dictionary with the heaviest weight of
+          each, the heaviest first; False where the provider does not know
+          them. }
+        function get_reading_weights(const text: string; out readings: TArray<string>;
+            out weights: TArray<Integer>): Boolean; virtual;
         { Records each word as the user's own choice, as often as its count says
           (a word's learning bonus grows with the log of its commits); imported
           is the number of words the user dictionary took. }
@@ -799,6 +810,19 @@ end;
 function TncDictionaryProvider.text_misreads_typed_syllables(const text: string;
     const typed: TArray<string>; const parts: TArray<Integer>): Boolean;
 begin
+    Result := False;
+end;
+
+function TncDictionaryProvider.text_writes_fiction_name(const text: string): Boolean;
+begin
+    Result := False;
+end;
+
+function TncDictionaryProvider.get_reading_weights(const text: string; out readings: TArray<string>;
+    out weights: TArray<Integer>): Boolean;
+begin
+    readings := nil;
+    weights := nil;
     Result := False;
 end;
 

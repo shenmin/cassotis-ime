@@ -115,7 +115,20 @@ type
         // of close weights are ordered by their own word-frequency score as
         // well (lookup_exact_full_pinyin_cached_local). Ablated, by weight
         // alone, as from 2026-12-09 to 2026-12-11.
-        la_long_frequency_tiebreak);
+        la_long_frequency_tiebreak,
+        // A phrase of the short-phrase stage that writes a name of the
+        // character LM's training novels the dictionary does not hold
+        // (text_writes_fiction_name) is a draft only where every draft is
+        // such a one, and a correction that writes one where its draft does
+        // not keeps the draft. Ablated, neither is checked, as before
+        // 2026-12-13.
+        la_short_phrase_fiction_name,
+        // After a context a single syllable's characters are ordered by the
+        // model's next-character score, which is the character's whatever it
+        // reads, times the typed reading's share of its readings by weight
+        // (order_single_chars_by_lm; 会 of kuai after 已经6个5 had the score of
+        // hui). Ablated, by the score alone, as before 2026-12-14.
+        la_single_char_reading_share);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -135,7 +148,7 @@ const
         'tab_carry_yield', 'short_phrase_reading', 'long_mid_particle',
         'long_context', 'repair_lm_context', 'onekey_tail',
         'short_context_always', 'short_phrase_tail_entry',
-        'long_frequency_tiebreak');
+        'long_frequency_tiebreak', 'short_phrase_fiction_name', 'single_char_reading_share');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

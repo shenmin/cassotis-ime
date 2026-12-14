@@ -506,6 +506,9 @@ type
             const typed: TArray<string>): Boolean; override;
         function text_misreads_typed_syllables(const text: string;
             const typed: TArray<string>; const parts: TArray<Integer>): Boolean; override;
+        function text_writes_fiction_name(const text: string): Boolean; override;
+        function get_reading_weights(const text: string; out readings: TArray<string>;
+            out weights: TArray<Integer>): Boolean; override;
         function get_text_readings(const text: string): TArray<string>;
         function get_text_readings_weighted(const text: string): TncTextReadings;
         function get_candidate_penalty(const pinyin: string; const text: string): Integer; override;
@@ -525,9 +528,10 @@ type
 
 implementation
 
-uses nc_chinese_script;
+uses nc_chinese_script, nc_char_lm_traditional;
 
 {$I nc_char_alone_scores.inc}
+{$I nc_fiction_name_pairs.inc}
 
 var
     g_user_data_generation: Integer;
@@ -20282,6 +20286,17 @@ begin
     Result := get_text_readings_weighted(text).readings;
 end;
 
+function TncSqliteDictionary.get_reading_weights(const text: string; out readings: TArray<string>;
+    out weights: TArray<Integer>): Boolean;
+var
+    found: TncTextReadings;
+begin
+    found := get_text_readings_weighted(text);
+    readings := found.readings;
+    weights := found.weights;
+    Result := Length(readings) > 0;
+end;
+
 function TncSqliteDictionary.get_text_readings_weighted(const text: string): TncTextReadings;
 const
     select_sql = 'SELECT pinyin, MAX(weight) AS heaviest FROM dict_base WHERE text = ?1 ' +
@@ -20706,6 +20721,80 @@ begin
     // A clean cut of more words leaves the misreading cut its say.
     Result := best_misread[count] and not ((clean_words[count] = best_words[count]) and
         (best_score[count] - clean_score[count] < c_misreading_lead));
+end;
+
+// Whether two characters are a pair of nc_fiction_name_pairs.inc: a name or
+// a term the character LM learned from its training novels.
+function is_fiction_name_pair(const first, second: Char): Boolean;
+var
+    code: Cardinal;
+    first_idx, last_idx, middle: Integer;
+begin
+    code := (Cardinal(Word(first)) shl 16) or Word(second);
+    first_idx := 0;
+    last_idx := High(c_fiction_name_pairs);
+    while first_idx <= last_idx do
+    begin
+        middle := (first_idx + last_idx) div 2;
+        if c_fiction_name_pairs[middle] = code then
+            Exit(True);
+        if c_fiction_name_pairs[middle] < code then
+            first_idx := middle + 1
+        else
+            last_idx := middle - 1;
+    end;
+    Result := False;
+end;
+
+// The character LM's training text holds novels, and the model learned their
+// names as words: after a comma it puts 裴 far above the other characters of
+// pei and 之 after it at 0.08 nats, so the short-phrase stage's correction (the
+// same model read with the syllables) turned 配置嘛 into 裴之嘛 for "peizhima",
+// and the shared LM agreed. The novels write 裴之 3,104 times, the general text
+// about once in six million characters. A text writes such a name where a pair
+// of the table (tools/build_fiction_name_pairs.py) stands in it, no dictionary
+// word of two to four characters of the text holds both of its characters, and
+// they do not both belong to other words of the text: 森林知道 holds 林知 of a
+// name (林知夏) and writes 森林|知道.
+function TncSqliteDictionary.text_writes_fiction_name(const text: string): Boolean;
+const
+    c_longest_word = 4;
+var
+    idx, first, stop: Integer;
+    held, left_word, right_word: Boolean;
+    simplified: string;
+
+    function is_word(const start, size: Integer): Boolean;
+    begin
+        Result := (size >= 2) and (start >= 1) and (start + size - 1 <= Length(text)) and
+            (Length(get_text_readings(Copy(text, start, size))) > 0);
+    end;
+begin
+    Result := False;
+    // The novels are simplified text; a traditional text is looked up by its
+    // simplified characters (蕭炎 as 萧炎), character for character.
+    simplified := nc_traditional_to_simplified(text);
+    if Length(simplified) <> Length(text) then
+        simplified := text;
+    for idx := 1 to Length(text) - 1 do
+    begin
+        if not is_fiction_name_pair(simplified[idx], simplified[idx + 1]) then
+            Continue;
+        held := False;
+        for first := Max(1, idx + 2 - c_longest_word) to idx do
+            for stop := idx + 1 to Min(Length(text), first + c_longest_word - 1) do
+                held := held or is_word(first, stop - first + 1);
+        if held then
+            Continue;
+        left_word := False;
+        for first := Max(1, idx + 1 - c_longest_word) to idx - 1 do
+            left_word := left_word or is_word(first, idx - first + 1);
+        right_word := False;
+        for stop := idx + 2 to Min(Length(text), idx + c_longest_word) do
+            right_word := right_word or is_word(idx + 1, stop - idx);
+        if not (left_word and right_word) then
+            Exit(True);
+    end;
 end;
 
 function TncSqliteDictionary.get_conversation_frequency_score(const text: string): Integer;
