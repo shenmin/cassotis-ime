@@ -8,6 +8,7 @@ uses
     nc_pinyin_input_diagnostics;
 
 function nc_preedit_warning_color(const background: TColor): TColor;
+function nc_preedit_caret_width(const text_height: Integer): Integer;
 procedure nc_draw_preedit_text(const canvas: TCanvas; const text: string;
     const bounds: TRect; const spans: TncPinyinDiagnosticSpans;
     const warning_color: TColor; const caret: Integer = -1);
@@ -30,9 +31,14 @@ begin
         Result := TColor(RGB(184, 30, 42));
 end;
 
+function nc_preedit_caret_width(const text_height: Integer): Integer;
+begin
+    Result := Max(1, text_height div 14);
+end;
+
 procedure draw_preedit_run(const canvas: TCanvas; const text: string;
     const bounds: TRect; const spans: TncPinyinDiagnosticSpans;
-    const warning_color: TColor);
+    const warning_color: TColor; const ink: COLORREF);
 const
     flags = DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX;
 var
@@ -55,7 +61,7 @@ begin
     try
         SelectObject(canvas.Handle, canvas.Font.Handle);
         SetBkMode(canvas.Handle, TRANSPARENT);
-        SetTextColor(canvas.Handle, ColorToRGB(canvas.Font.Color));
+        SetTextColor(canvas.Handle, ink);
         if Length(spans) = 0 then
         begin
             draw_text;
@@ -140,11 +146,13 @@ var
     saved_dc, available, scroll, width, x, y: Integer;
     extent, prefix: TSize;
     run, bar: TRect;
+    ink: COLORREF;
 begin
     if (canvas = nil) or (text = '') or IsRectEmpty(bounds) then Exit;
+    ink := ColorToRGB(canvas.Font.Color);
     if (caret < 0) or (caret > Length(text)) then
     begin
-        draw_preedit_run(canvas, text, bounds, spans, warning_color);
+        draw_preedit_run(canvas, text, bounds, spans, warning_color, ink);
         Exit;
     end;
 
@@ -155,24 +163,26 @@ begin
         IntersectClipRect(canvas.Handle, bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
         prefix.cx := 0;
         if not GetTextExtentPoint32W(canvas.Handle, PWideChar(text), Length(text), extent) or
-            ((caret > 0) and not GetTextExtentPoint32W(canvas.Handle, PWideChar(text), caret, prefix)) then
+            ((caret > 0) and (caret < Length(text)) and
+             not GetTextExtentPoint32W(canvas.Handle, PWideChar(text), caret, prefix)) then
         begin
-            draw_preedit_run(canvas, text, bounds, spans, warning_color);
+            draw_preedit_run(canvas, text, bounds, spans, warning_color, ink);
             Exit;
         end;
+        if caret = Length(text) then prefix.cx := extent.cx;
         // While editing, scroll the text and its diagnostic spans together.
         available := bounds.Width;
-        width := Max(1, extent.cy div 14);
+        width := nc_preedit_caret_width(extent.cy);
         scroll := EnsureRange(prefix.cx - available div 2, 0, Max(0, extent.cx + width - available));
         run := bounds;
         Dec(run.Left, scroll);
         run.Right := Max(run.Right, run.Left + extent.cx + width);
-        draw_preedit_run(canvas, text, run, spans, warning_color);
+        draw_preedit_run(canvas, text, run, spans, warning_color, ink);
         x := run.Left + prefix.cx;
         y := bounds.Top + (bounds.Height - extent.cy) div 2;
         bar := Rect(x, y, x + width, y + extent.cy);
-        SetDCBrushColor(canvas.Handle, ColorToRGB(canvas.Font.Color));
-        Winapi.Windows.FillRect(canvas.Handle, bar, GetStockObject(DC_BRUSH));
+        SetBkColor(canvas.Handle, ink);
+        ExtTextOutW(canvas.Handle, 0, 0, ETO_OPAQUE, @bar, nil, 0, nil);
     finally
         RestoreDC(canvas.Handle, saved_dc);
     end;

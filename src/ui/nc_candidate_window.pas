@@ -1790,6 +1790,7 @@ begin
         Canvas.Font.Assign(m_preedit_label.Font);
         meta_text_height := Canvas.TextHeight('Hg');
         text_width := Canvas.TextWidth(m_preedit_label.Caption) + meta_horizontal_padding;
+        if m_preedit_caret >= 0 then Inc(text_width, nc_preedit_caret_width(meta_text_height));
         if text_width > max_width then
         begin
             max_width := text_width;

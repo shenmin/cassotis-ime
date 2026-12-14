@@ -1308,6 +1308,7 @@ type
         function normalize_pinyin_text(const input_text: string): string;
         function is_shuangpin_input: Boolean;
         function can_edit_preedit: Boolean;
+        function get_preedit_caret: Integer;
         function preedit_key(const key_code: Word; const state: TncKeyState): Boolean;
         function preedit_key_prefix: string;
         procedure move_preedit_caret(const key_code: Word; const by_letter: Boolean);
@@ -1611,7 +1612,7 @@ type
         function next_page: Boolean;
         function prev_page: Boolean;
         function get_composition_text: string;
-        property preedit_caret: Integer read m_preedit_caret;
+        property preedit_caret: Integer read get_preedit_caret;
         function quick_input_active: Boolean;
         function candidate_selection_keys: string;
         function get_last_lookup_key: string;
@@ -149987,6 +149988,14 @@ function TncEngine.can_edit_preedit: Boolean;
 begin
     Result := (m_config.input_mode = im_chinese) and (m_composition_display_text <> '') and
         not m_quick_input.exclusive and not m_wubi_page and not m_has_pending_commit;
+end;
+
+function TncEngine.get_preedit_caret: Integer;
+begin
+    if not can_edit_preedit then Exit(-1);
+    // Keep ordinary typing distinct from an explicit End for segment rollback.
+    if m_preedit_caret < 0 then Exit(Length(m_composition_display_text));
+    Result := m_preedit_caret;
 end;
 
 function TncEngine.preedit_key(const key_code: Word; const state: TncKeyState): Boolean;
