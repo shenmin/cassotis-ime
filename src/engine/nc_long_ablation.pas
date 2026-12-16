@@ -129,7 +129,12 @@ type
         // reads, times the typed reading's share of its readings by weight
         // (order_single_chars_by_lm; 会 of kuai after 已经6个5 had the score of
         // hui). Ablated, by the score alone, as before 2026-12-14.
-        la_single_char_reading_share);
+        la_single_char_reading_share,
+        // With a context the short-word choice leaves the call out where the
+        // context-free view puts the page's first word first by
+        // c_char_lm_short_skip_lead (nc_char_lm_choose_short, 2026-12-17).
+        // Ablated, the call is made for every group, as from 2026-12-12.
+        la_short_context_skip);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -149,7 +154,8 @@ const
         'tab_carry_yield', 'short_phrase_reading', 'long_mid_particle',
         'long_context', 'repair_lm_context', 'onekey_tail',
         'short_context_always', 'short_phrase_tail_entry',
-        'long_frequency_tiebreak', 'short_phrase_fiction_name', 'single_char_reading_share');
+        'long_frequency_tiebreak', 'short_phrase_fiction_name', 'single_char_reading_share',
+        'short_context_skip');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

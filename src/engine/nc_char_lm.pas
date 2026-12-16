@@ -171,6 +171,17 @@ const
       3 of them right (out/ctx_transition_20261029, overturn.py). At 5 the
       tree before it was overturned in 2 of 30,000 held-out fiction cases. }
     c_char_lm_short_plain_lead = 6.0;
+    { With a context the call is left out where the context-free view puts
+      the page's first word first, leading the next word by at least this
+      (2026-12-17; ablation short_context_skip): the page's first word stays.
+      Replayed on the traces of the firstword batch's dictionaries
+      (tools/short_tree_replay.py, SHORT_RULE=freeskip<L>), first choices with
+      a context against the call for every group: at 8 the official set (the
+      benchmark's and typing's contexts), held-out general text and LCCC the
+      same, 6.4 to 13% of the groups without the call; at 7 -2 / -2 / 0 / 0,
+      at 6 -6 / -9 / -1 / -2 (29% of the groups). The scores without the
+      context come from the host's cache of earlier calls. }
+    c_char_lm_short_skip_lead = 8.0;
     { Tab continuation: show the most probable candidate when P(correct) is at
       least this. Chosen by real runs on the 7,996-sentence fiction Tab dev set
       (after 5-fold CV over thresholds from 0.008 to 0.03 above the precision
@@ -1546,6 +1557,7 @@ var
     // The choice with the context by the average of the context tree and the
     // detail tree over every word (the call made for every group).
     use_joint: Boolean;
+    skip: Boolean;
 
     // The ranker over the group: from the scores after the context in logp
     // (with_context), or from the context-free scores alone, as for input
@@ -1811,11 +1823,23 @@ begin
         Exit(True);
     if not use_joint and (plain_lead >= c_char_lm_short_plain_lead) then
         Exit(True);
+    // The page's first word without the call where the context-free view
+    // leads with it by c_char_lm_short_skip_lead. A trace still makes the
+    // call, so that it holds every group, and keeps the same choice.
+    skip := use_joint and not nc_long_ablated(la_short_context_skip) and
+        (choose(False, plain_lead) = 0) and (plain_lead >= c_char_lm_short_skip_lead);
     best_index := 0;
     second_index := -1;
+    if skip and not Assigned(nc_char_lm_short_trace) then
+        Exit(True);
     if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
         Exit;
     best_index := choose(True, plain_lead);
+    if skip then
+    begin
+        best_index := 0;
+        second_index := -1;
+    end;
     Result := True;
 end;
 
