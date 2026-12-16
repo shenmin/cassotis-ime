@@ -1696,7 +1696,7 @@ var
             // The average of the context tree and the detail tree decides
             // (2026-12-12): no switch, whose margin was measured against the
             // context tree's own choice, so that a word that does not win
-            // moves no other word's standing. Else (ablated, or a trace) keep
+            // moves no other word's standing. Else (ablated) keep
             // the established choice unless the paired evidence gives the
             // joint ranker a clear lead. No extra neural inference.
             detail_best := -1;
@@ -1790,9 +1790,9 @@ begin
             log_weight[idx] := Ln(1.0 + Max(0, candidates[idx].dict_weight));
         log_display[idx] := Ln(1.0 + Max(0, candidates[idx].display_score));
     end;
-    use_joint := False;
-    if (context = '') or Assigned(nc_char_lm_short_trace) or
-        nc_long_ablated(la_short_context_always) then
+    // A trace observes the same decision as typing, including the runner-up.
+    use_joint := (context <> '') and not nc_long_ablated(la_short_context_always);
+    if not use_joint then
         best_index := choose(False, plain_lead);
     // With a context the call is made for every group, and the average of the
     // context tree and the detail tree chooses among all of its words
@@ -1806,21 +1806,11 @@ begin
     // the call was made among the words within that lead of the view's best
     // alone; that kept the context from choosing a word further behind, and
     // the official short set lost 28 of its first two with a context
-    // (MODEL_CONSOLIDATION_EXECUTION.md section 30.2). A trace always takes
-    // the call over every word: it is what the ranker is fit on.
+    // (MODEL_CONSOLIDATION_EXECUTION.md section 30.2).
     if context = '' then
         Exit(True);
-    if Assigned(nc_char_lm_short_trace) then
-    begin
-        // the trace scores every word, the established way
-    end
-    else if nc_long_ablated(la_short_context_always) then
-    begin
-        if plain_lead >= c_char_lm_short_plain_lead then
-            Exit(True);
-    end
-    else
-        use_joint := True;
+    if not use_joint and (plain_lead >= c_char_lm_short_plain_lead) then
+        Exit(True);
     best_index := 0;
     second_index := -1;
     if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
