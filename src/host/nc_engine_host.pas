@@ -320,6 +320,7 @@ type
         procedure show_mode_hint(const point: TPoint; const line_height: Integer;
             const reason: TncModeHintReason);
         procedure hide_mode_hint;
+        procedure note_typed_text(const session_id: string; const text: string);
         procedure update_surrounding(const session_id: string;
             const left_context: string; const document_key: string = '';
             const document_snapshot: string = '');
@@ -4102,6 +4103,21 @@ begin
         end);
 end;
 
+procedure TncEngineHost.note_typed_text(const session_id: string; const text: string);
+var
+    session: TncHostSession;
+begin
+    m_lock.Acquire;
+    try
+        touch_session_activity(session_id);
+        if not m_sessions.TryGetValue(session_id, session) then
+            Exit;
+        session.engine.note_document_typed_text(text);
+    finally
+        m_lock.Release;
+    end;
+end;
+
 procedure TncEngineHost.update_surrounding(const session_id: string;
     const left_context: string; const document_key: string;
     const document_snapshot: string);
@@ -4537,6 +4553,7 @@ begin
         end;
         if not (SameText(cmd, 'GET_ACTIVE') or SameText(cmd, 'GET_STATE') or SameText(cmd, 'GET_VARIANT') or
             SameText(cmd, 'PING') or SameText(cmd, 'SET_ACTIVE') or SameText(cmd, 'SET_SURROUNDING') or
+            SameText(cmd, 'NOTE_TYPED') or
             SameText(cmd, 'SET_CARET') or SameText(cmd, 'MODE_HINT') or
             SameText(cmd, 'HIDE_MODE_HINT')) then
         begin
@@ -4644,6 +4661,14 @@ begin
         if SameText(cmd, 'HIDE_MODE_HINT') then
         begin
             m_host.hide_mode_hint;
+            Result := 'OK';
+            Exit;
+        end;
+
+        if SameText(cmd, 'NOTE_TYPED') then
+        begin
+            if Length(fields) >= 3 then
+                m_host.note_typed_text(session_id, decode_ipc_text(fields[2]));
             Result := 'OK';
             Exit;
         end;

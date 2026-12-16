@@ -203,6 +203,7 @@ type
         m_exact_base_entry_cache: TDictionary<string, Boolean>;
         m_normalized_base_entry_cache: TDictionary<string, Boolean>;
         m_word_frequency_cache: TDictionary<string, Integer>;
+        m_conversation_frequency_cache: TDictionary<string, Integer>;
         m_word_frequency_missing: Boolean;
         m_stmt_word_frequency: Psqlite3_stmt;
         m_conversation_frequency_missing: Boolean;
@@ -2821,6 +2822,7 @@ begin
     m_exact_base_entry_cache := TDictionary<string, Boolean>.Create;
     m_normalized_base_entry_cache := TDictionary<string, Boolean>.Create;
     m_word_frequency_cache := TDictionary<string, Integer>.Create;
+    m_conversation_frequency_cache := TDictionary<string, Integer>.Create;
     m_word_frequency_missing := False;
     m_stmt_word_frequency := nil;
     m_conversation_frequency_missing := False;
@@ -3135,6 +3137,7 @@ begin
         m_normalized_base_entry_cache := nil;
     end;
     FreeAndNil(m_word_frequency_cache);
+    FreeAndNil(m_conversation_frequency_cache);
     if m_single_char_readings_cache <> nil then
     begin
         m_single_char_readings_cache.Free;
@@ -12075,6 +12078,8 @@ begin
     end;
     if m_word_frequency_cache <> nil then
         m_word_frequency_cache.Clear;
+    if m_conversation_frequency_cache <> nil then
+        m_conversation_frequency_cache.Clear;
     m_word_frequency_missing := False;
     m_conversation_frequency_missing := False;
     if m_single_char_readings_cache <> nil then
@@ -20800,13 +20805,17 @@ end;
 function TncSqliteDictionary.get_conversation_frequency_score(const text: string): Integer;
 const
     select_sql = 'SELECT score FROM dict_base_conversation_frequency WHERE text = ?1 LIMIT 1';
+    c_cache_limit = 16384;
 var
     text_key: string;
+    step_result: Integer;
 begin
     Result := 0;
     text_key := Trim(text);
     if (text_key = '') or m_conversation_frequency_missing or (not ensure_open) or
         (not m_base_ready) or (m_base_connection = nil) then
+        Exit;
+    if m_conversation_frequency_cache.TryGetValue(text_key, Result) then
         Exit;
     if (m_stmt_conversation_frequency = nil) and
         not m_base_connection.prepare(select_sql, m_stmt_conversation_frequency) then
@@ -20815,9 +20824,16 @@ begin
         Exit;
     end;
     try
-        if m_base_connection.bind_text(m_stmt_conversation_frequency, 1, text_key) and
-            (m_base_connection.step(m_stmt_conversation_frequency) = SQLITE_ROW) then
-            Result := m_base_connection.column_int(m_stmt_conversation_frequency, 0);
+        if not m_base_connection.bind_text(m_stmt_conversation_frequency, 1, text_key) then
+            Exit;
+        step_result := m_base_connection.step(m_stmt_conversation_frequency);
+        if step_result = SQLITE_ROW then
+            Result := m_base_connection.column_int(m_stmt_conversation_frequency, 0)
+        else if step_result <> SQLITE_DONE then
+            Exit;
+        if m_conversation_frequency_cache.Count >= c_cache_limit then
+            m_conversation_frequency_cache.Clear;
+        m_conversation_frequency_cache.AddOrSetValue(text_key, Result);
     finally
         m_base_connection.reset(m_stmt_conversation_frequency);
         m_base_connection.clear_bindings(m_stmt_conversation_frequency);

@@ -10,9 +10,10 @@ interface
 type
     TncLongAblation = (
         la_pool_ranker, la_exact_edge_lattice,
-        // The short-word LM choice also runs without left context. Ablated,
-        // it leaves such input to the dictionary order.
-        la_short_empty_context,
+        // Without a context the dictionary's weights order a key's words: the
+        // short-word choice runs only with one (2026-12-15). Ablated, the
+        // context-free tree chooses without a context as it did before.
+        la_short_weights_without_context,
         // Not a ranking stage: a key that completes a long input's pinyin is
         // decoded as a whole input. Ablated, it extends what earlier keys left.
         la_keystroke_whole_decode,
@@ -140,7 +141,7 @@ uses
 const
     c_names: array[TncLongAblation] of string = (
         'pool_ranker', 'exact_edge_lattice',
-        'short_empty_context',
+        'short_weights_without_context',
         'keystroke_whole_decode', 'second_slot_choice',
         'short_phrase', 'short_phrase_draft', 'repair_gate', 'short_phrase_rare_entry',
         'tab_typed_reading', 'tab_context', 'tab_partial_syllable', 'tab_memory',

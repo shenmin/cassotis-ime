@@ -75,6 +75,9 @@ type
             const anchor_score: Integer = 0; const terminal_like_target: Boolean = False;
             const comless_target: Boolean = False; const input_start_offset: Integer = 0;
             const input_start_valid: Boolean = False): Boolean;
+        // What keys the input method let through typed into the document
+        // (TncTypedDocumentText); an older host answers an error, ignored.
+        function note_typed_text(const session_id: string; const text: string): Boolean;
         function set_surrounding(const session_id: string;
             const left_context: string; const document_key: string = '';
             const document_snapshot: string = ''): Boolean;
@@ -985,6 +988,22 @@ begin
     begin
         Result := Result + Format(#9'%d'#9'1', [input_start_offset]);
     end;
+end;
+
+function TncIpcClient.note_typed_text(const session_id: string; const text: string): Boolean;
+var
+    response_text: string;
+    fields: TArray<string>;
+begin
+    if (session_id = '') or (text = '') then
+    begin
+        m_last_error := ERROR_INVALID_PARAMETER;
+        Exit(False);
+    end;
+    if not call_pipe('NOTE_TYPED'#9 + session_id + #9 + encode_ipc_text(text), response_text) then
+        Exit(False);
+    fields := response_text.Split([#9], TStringSplitOptions.None);
+    Result := (Length(fields) >= 1) and SameText(fields[0], 'OK');
 end;
 
 function TncIpcClient.set_surrounding(const session_id: string;

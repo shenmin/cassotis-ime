@@ -532,9 +532,17 @@ int CharLmScore(CharLmHandle& h, const wchar_t* context, const wchar_t* const* t
         // A kept token is run again where the call needs its distribution,
         // unless the memo keeps that distribution.
         std::vector<uint8_t> again(static_cast<size_t>(kept), 0);
+        // A leaf's own probability comes from its parent. Run its row only
+        // for a next-character request, or if another text extends the leaf.
+        // The full trie above still determines the budget and the paths.
+        std::vector<uint8_t> run_fresh(fresh.size(), 0);
         std::vector<const float*> kept_row(static_cast<size_t>(kept), nullptr);
         auto need = [&](int32_t node) {
-            if (node < 0 || node >= kept || again[static_cast<size_t>(node)] || kept_row[static_cast<size_t>(node)])
+            if (node >= kept) {
+                run_fresh[static_cast<size_t>(node - kept)] = 1;
+                return;
+            }
+            if (node < 0 || again[static_cast<size_t>(node)] || kept_row[static_cast<size_t>(node)])
                 return;
             kept_row[static_cast<size_t>(node)] = memo.RowOf(node);
             if (!kept_row[static_cast<size_t>(node)]) again[static_cast<size_t>(node)] = 1;
@@ -554,6 +562,7 @@ int CharLmScore(CharLmHandle& h, const wchar_t* context, const wchar_t* const* t
             }
         const size_t first_fresh = row_nodes.size();
         for (size_t k = 0; k < fresh.size(); ++k) {
+            if (!run_fresh[k]) continue;
             row_of[static_cast<size_t>(kept) + k] = static_cast<int32_t>(row_nodes.size());
             row_nodes.push_back(kept + static_cast<int32_t>(k));
         }
@@ -577,7 +586,7 @@ int CharLmScore(CharLmHandle& h, const wchar_t* context, const wchar_t* const* t
                     line[a < kept ? static_cast<size_t>(a)
                          : past_width + static_cast<size_t>(row_of[static_cast<size_t>(a)])] = 1;
             }
-            const bool want_keys = store && !fresh.empty();
+            const bool want_keys = store && rows > first_fresh;
             if (past_width > 0) {
                 auto past = memo.keys.Past();
                 outputs = CharLmRun(h, ids, positions, mask, static_cast<int64_t>(past_width), &past, want_keys,
@@ -629,9 +638,14 @@ int CharLmScore(CharLmHandle& h, const wchar_t* context, const wchar_t* const* t
         // The memo keeps the distributions after the context and after the texts
         // whose next characters were asked, as this run computed them (a new node
         // only when it joins the memo, under the number it has there).
+        // Fresh rows are contiguous, but skipped leaves leave gaps in node ids.
+        auto memo_id = [&](int32_t node) {
+            return node < kept ? node :
+                kept + row_of[static_cast<size_t>(node)] - static_cast<int32_t>(first_fresh);
+        };
         auto keep_row = [&](int32_t node) {
             if (node >= 0 && row_of[static_cast<size_t>(node)] >= 0 && (node < kept || store))
-                memo.KeepRow(node, row_after(node), vocab);
+                memo.KeepRow(memo_id(node), row_after(node), vocab);
         };
         keep_row(root);
         for (int j = 0; j < next_count; ++j) {
@@ -639,15 +653,16 @@ int CharLmScore(CharLmHandle& h, const wchar_t* context, const wchar_t* const* t
             if (i >= 0 && i < static_cast<int>(paths.size()) && !paths[static_cast<size_t>(i)].empty())
                 keep_row(paths[static_cast<size_t>(i)].back());
         }
-        if (store && !fresh.empty()) {
+        if (store && rows > first_fresh) {
             // The new nodes join the memo; their keys and values wait in the outputs.
             try {
-                memo.waiting_row.resize(fresh.size());
-                for (size_t k = 0; k < fresh.size(); ++k) {
-                    memo.waiting_row[k] = first_fresh + k;
-                    memo.children.emplace(CharLmMemo::ChildKey(fresh[k].parent, fresh[k].token),
-                        kept + static_cast<int32_t>(k));
-                    memo.nodes.push_back(fresh[k]);
+                memo.waiting_row.resize(rows - first_fresh);
+                for (size_t r = first_fresh; r < rows; ++r) {
+                    auto node = node_at(row_nodes[r]);
+                    node.parent = memo_id(node.parent);
+                    memo.waiting_row[r - first_fresh] = r;
+                    memo.children.emplace(CharLmMemo::ChildKey(node.parent, node.token), memo_id(row_nodes[r]));
+                    memo.nodes.push_back(node);
                 }
                 memo.waiting_rows = rows;
                 outputs[0] = Ort::Value(nullptr);  // the distributions have been read

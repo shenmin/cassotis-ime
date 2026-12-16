@@ -1137,6 +1137,8 @@ type
         function apply_char_lm_short_top(var candidates: TncCandidateList;
             var source_indices: TArray<Integer>; const context, query: string;
             const page_size: Integer): Boolean;
+        function context_rates_above(const context, text, other: string;
+            const margin: Double): Boolean;
         function order_single_chars_by_lm(const context, query: string): Boolean;
         function apply_mixed_abbreviation_top(var candidates: TncCandidateList;
             var source_indices: TArray<Integer>; const page_size: Integer): Boolean;
@@ -1518,6 +1520,13 @@ type
             out candidates_rebuilt: Boolean): Boolean;
         procedure reload_dictionary_if_needed;
         procedure prewarm_dictionary_caches;
+        { What keys the input method let through typed into the document
+          (nc_typed_document_text: characters, #8 for a Backspace that reaches
+          what came before, #1 for a caret moved where no key tells, a line
+          break for Enter): appended to the session's context, the only one an
+          application whose text the host cannot read gives. Nothing of it is
+          learned. }
+        procedure note_document_typed_text(const text: string);
         procedure set_external_left_context(const left_context: string;
             const document_key: string = '';
             const document_snapshot: string = '');
@@ -140144,6 +140153,52 @@ begin
     end;
 end;
 
+{ What the user taught the engine for a key (the query's choice bonus)
+  against the text before the input: the learned word goes on standing first
+  unless the shared LM rates another this many nats above it after the context.
+  Until 2026-12-15 a learned first word or character kept the page whatever the
+  context (after 3, bei gave 被 once 被 was chosen twice, xiaoshi 小事 once
+  chosen). 2 since 2026-12-16 (tests/nc_short_learning_runner.dpr: held-out sets
+  typed in order with a fresh user dictionary, first choices with a context at
+  1 / 2 / 3 / 4 / 6: 31500 / 31486 / 31432 / 31297 / 30971; where the word wanted
+  is the input's last choice 20718 / 20838 / 20904 / 20933 / 20956, where it is
+  another word 3257 / 3123 / 3003 / 2839 / 2490). CASSOTIS_LEARNED_CONTEXT_MARGIN
+  overrides it for tuning; a negative value keeps the learned word whatever the
+  context. }
+const
+    c_learned_context_margin = 2.0;
+var
+    g_learned_context_margin_read: Boolean = False;
+    g_learned_context_margin: Double = c_learned_context_margin;
+
+function learned_context_margin: Double;
+begin
+    if not g_learned_context_margin_read then
+    begin
+        g_learned_context_margin := StrToFloatDef(
+            Trim(GetEnvironmentVariable('CASSOTIS_LEARNED_CONTEXT_MARGIN')),
+            c_learned_context_margin, TFormatSettings.Invariant);
+        g_learned_context_margin_read := True;
+    end;
+    Result := g_learned_context_margin;
+end;
+
+// Whether the shared LM rates text margin nats or more above other after the
+// context. The call follows the choice that scored both, so the memo holds
+// their tokens and no graph runs.
+function TncEngine.context_rates_above(const context, text, other: string;
+    const margin: Double): Boolean;
+var
+    logp: TArray<Single>;
+begin
+    Result := False;
+    if (m_char_lm = nil) or (text = other) then
+        Exit;
+    if m_char_lm.score_texts(context, [text, other], 2, 0, logp) <> 2 then
+        Exit;
+    Result := logp[0] - logp[1] >= margin;
+end;
+
 function TncEngine.apply_char_lm_short_top(var candidates: TncCandidateList;
     var source_indices: TArray<Integer>; const context, query: string;
     const page_size: Integer): Boolean;
@@ -140158,28 +140213,45 @@ var
     choices: TArray<TncCharLmShortCandidate>;
     choice: TncCharLmShortCandidate;
     text: string;
+    learned_first: Boolean;
     idx, other, best, second, second_source: Integer;
     value, second_value: TncCandidate;
     ngram_texts: TArray<string>;
     ngram_scores: TArray<Integer>;
 begin
     Result := False;
-    // Without left context the choice works from each word's score at the
-    // start of a text.
+    // Without a context the dictionary's weights order the key's words, and
+    // the model chooses only with one (the user, 2026-12-15: "我不希望再遇到，
+    // 权重无法把词排序提前的问题，模型应该只管有前文的预测"; chousha kept 仇杀
+    // 415 first with 瞅啥 at 1000). Until then the context-free tree chose
+    // from each word's score at the start of a text, the general text's
+    // frequency and the weight, and a weight could not always lift a word
+    // there (ablation short_weights_without_context gives it back).
     if (not m_char_lm_short_enabled) or (m_char_lm = nil) or
-        ((Trim(context) = '') and nc_long_ablated(la_short_empty_context)) or
+        ((Trim(context) = '') and not nc_long_ablated(la_short_weights_without_context)) or
         (Length(candidates) < 2) or (Length(candidates) <> Length(source_indices)) or
         (candidates[0].source = cs_user) then
         Exit;
     // Fixed whole-query preferences take precedence over learned/model scores.
     if nc_fixed_top_text(query, m_last_lookup_syllable_count,
         m_config.dictionary_variant) <> '' then Exit;
-    // Learned query choices keep their place.
-    if (m_dictionary <> nil) and (Trim(candidates[0].comment) = '') and
-        ((m_dictionary.get_query_choice_bonus(query, Trim(candidates[0].text)) > 0) or
-        (m_dictionary.get_context_query_choice_bonus(context, query,
-        Trim(candidates[0].text)) > 0)) then
-        Exit;
+    // A choice the user made after this very context keeps its place; one
+    // made elsewhere keeps it without a context, and with one only where the
+    // context does not rate another word learned_context_margin nats above it
+    // (below).
+    learned_first := False;
+    if (m_dictionary <> nil) and (Trim(candidates[0].comment) = '') then
+    begin
+        if m_dictionary.get_context_query_choice_bonus(context, query,
+            Trim(candidates[0].text)) > 0 then
+            Exit;
+        if m_dictionary.get_query_choice_bonus(query, Trim(candidates[0].text)) > 0 then
+        begin
+            if (Trim(context) = '') or (learned_context_margin < 0) then
+                Exit;
+            learned_first := True;
+        end;
+    end;
     // The competition group is the exact entries for the whole input. A
     // prefix completion (e.g. "luoxianguan" for "luoxia") has no comment
     // either, but it is not an alternative reading and must not win here.
@@ -140229,8 +140301,23 @@ begin
             choices[idx].char_ngram := c_unknown_char_ngram;
     // Only reorder within the group when the visible top belongs to it.
     if (Length(choices) < 2) or (choices[0].position <> 0) or
-        not nc_char_lm_choose_short(m_char_lm, context, choices, best, second) or
-        (best = 0) then
+        not nc_char_lm_choose_short(m_char_lm, context, choices, best, second) then
+        Exit;
+    if best = 0 then
+    begin
+        // Only replace a runner-up that was in the comparison.
+        if (second <= 1) or (choices[1].position <> 1) then
+            Exit;
+        second_source := choices[second].position;
+        second_value := candidates[second_source];
+        promote_char_lm_candidate(candidates, source_indices, second_value,
+            source_indices[second_source], page_size, 0, 1);
+        Exit(True);
+    end;
+    // A word the user chose for the key goes on standing first unless the
+    // context rates the choice learned_context_margin nats above it.
+    if learned_first and not context_rates_above(context, choices[best].text,
+        choices[0].text, learned_context_margin) then
         Exit;
     // Without a context the model's score at the start of a text can favour
     // a word the general text hardly writes (抽插 above 抽查: 33 against 16,752
@@ -140294,7 +140381,7 @@ var
     key, text, head, tail, trace_line: string;
     idx, count, window, tail_length, best, other: Integer;
     used: TArray<Boolean>;
-    known, traditional, sharing: Boolean;
+    known, traditional, sharing, learned_first: Boolean;
     value: Single;
     window_texts, window_forms: TArray<string>;
 
@@ -140364,12 +140451,24 @@ begin
         (m_candidates[0].source = cs_user) or
         not nc_is_canonical_pinyin_syllable(LowerCase(query)) then
         Exit;
-    // Learned query choices keep their place.
-    if (Trim(m_candidates[0].comment) = '') and
-        ((m_dictionary.get_query_choice_bonus(query, Trim(m_candidates[0].text)) > 0) or
-        (m_dictionary.get_context_query_choice_bonus(context, query,
-        Trim(m_candidates[0].text)) > 0)) then
-        Exit;
+    // A choice the user made after this very context keeps the page; a
+    // character chosen elsewhere gains learned_context_margin nats among the
+    // others (below), so that the context puts another first only where it
+    // rates it that much higher (被 after 3 for bei, once chosen twice).
+    learned_first := False;
+    if Trim(m_candidates[0].comment) = '' then
+    begin
+        if m_dictionary.get_context_query_choice_bonus(context, query,
+            Trim(m_candidates[0].text)) > 0 then
+            Exit;
+        if m_dictionary.get_query_choice_bonus(query, Trim(m_candidates[0].text)) > 0 then
+        begin
+            if (learned_context_margin < 0) or
+                (get_candidate_text_unit_count(Trim(m_candidates[0].text)) <> 1) then
+                Exit;
+            learned_first := True;
+        end;
+    end;
     traditional := m_config.dictionary_variant = dv_traditional;
     count := 0;
     window := 0;
@@ -140447,6 +140546,8 @@ begin
                 m_candidates[slots[idx]].dict_weight;
         if sharing then
             scores[idx] := scores[idx] + reading_share_nats(texts[idx]);
+        if learned_first and (slots[idx] = 0) then
+            scores[idx] := scores[idx] + learned_context_margin;
     end;
     // The short runner's trace (CASSOTIS_SHORT_TRACE): each character with the
     // model's score and its weight, for replaying the order offline.
@@ -140700,7 +140801,7 @@ var
     tail, ordered_tail, kept: TArray<Boolean>;
     looks: TArray<TncCharLmCompletionCandidate>;
     own: TArray<Integer>;
-    idx, pool_incumbent: Integer;
+    idx, pool_incumbent, count, best_tier: Integer;
     pass_tail: Boolean;
 begin
     m_has_one_key_rerank_request := False;
@@ -140825,6 +140926,25 @@ begin
         Inc(idx);
     if idx = Length(pool) then
         Exit;
+    // The frequencies of the entries the rerank scores: the first
+    // c_char_lm_completion_limit by their own look, of the best tier among
+    // them (nc_char_lm_choose_completion). Looked up for every entry of the
+    // pool, on the keystroke, they cost a typed key 0.8 ms at P95. A trace
+    // writes every entry's features.
+    own := nc_char_lm_completion_own_order(request.candidates, pool_incumbent);
+    count := Min(c_char_lm_completion_limit, Length(own));
+    best_tier := MaxInt;
+    for idx := 0 to count - 1 do
+        best_tier := Min(best_tier, nc_char_lm_completion_tier(request.candidates[own[idx]]));
+    for idx := 0 to High(own) do
+        if Assigned(nc_char_lm_completion_trace) or ((idx < count) and
+            (nc_char_lm_completion_tier(request.candidates[own[idx]]) = best_tier)) then
+        begin
+            request.candidates[own[idx]].word_frequency :=
+                m_dictionary.get_word_frequency_score(request.candidates[own[idx]].text);
+            request.candidates[own[idx]].conversation_frequency :=
+                m_dictionary.get_conversation_frequency_score(request.candidates[own[idx]].text);
+        end;
     if m_segment_left_context <> '' then
         request.context := m_segment_left_context
     else if m_external_left_context <> '' then
@@ -157234,6 +157354,49 @@ procedure TncEngine.debug_note_typed_text(const text: string);
 begin
     learn_typed_text(text);
     update_left_context(text);
+end;
+
+procedure TncEngine.note_document_typed_text(const text: string);
+var
+    run: string;
+    ch: Char;
+
+    procedure drop_last(var value: string);
+    begin
+        if value = '' then
+            Exit;
+        if (Length(value) >= 2) and (Ord(value[Length(value)]) >= $DC00) and
+            (Ord(value[Length(value)]) <= $DFFF) then
+            SetLength(value, Length(value) - 2)
+        else
+            SetLength(value, Length(value) - 1);
+    end;
+
+begin
+    run := '';
+    for ch in text do
+        case ch of
+            #1:
+                begin
+                    // The caret moved: neither the text before nor what the
+                    // session committed is known to stand before it.
+                    run := '';
+                    m_left_context := '';
+                    m_session_left_text := '';
+                end;
+            #8:
+                if run <> '' then
+                    drop_last(run)
+                else
+                begin
+                    drop_last(m_left_context);
+                    drop_last(m_session_left_text);
+                end;
+        else
+            run := run + ch;
+        end;
+    if run <> '' then
+        update_left_context(run);
 end;
 
 procedure TncEngine.update_left_context(const committed_text: string);

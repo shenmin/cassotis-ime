@@ -53,13 +53,9 @@ type
         m_destroy: TDestroyModel;
         m_gate: TObject;
         m_foreground_waiting: Integer;
-        // Scores of small requests without context, by their texts: the same
-        // call always gives the same scores, and short words recur.
-        m_plain_cache: TDictionary<string, TArray<Single>>;
-        function plain_cache_key(const context: string; const texts: TArray<string>;
-            const min_count: Integer; const next_texts: TArray<Integer>): string;
-        function plain_cache_get(const key: string; out logp: TArray<Single>): Boolean;
-        procedure plain_cache_put(const key: string; const logp: TArray<Single>);
+        // Fixed ranges and trie attention give each text a bit-identical
+        // score in any batch. Share it across overlapping candidate pools.
+        m_plain_cache: TDictionary<string, Single>;
         procedure load;
         // Asks for next characters (top_k > 0) or for asked characters
         // (query_count > 0) after next_texts, not both.
@@ -254,7 +250,7 @@ begin
         m_threads := nc_shared_lm_threads;
     m_timeout_ms := timeout_ms;
     m_gate := TObject.Create;
-    m_plain_cache := TDictionary<string, TArray<Single>>.Create;
+    m_plain_cache := TDictionary<string, Single>.Create;
     m_signal := TEvent.Create(nil, True, False, '');
     if background then
     begin
@@ -287,47 +283,22 @@ begin
     inherited;
 end;
 
-function TncCharLmHost.plain_cache_key(const context: string; const texts: TArray<string>;
-    const min_count: Integer; const next_texts: TArray<Integer>): string;
-const
-    // A short-word candidate group: at most eight words, each with its first
-    // one and two characters.
-    c_texts = 24;
-    c_length = 160;
+function can_cache_plain_scores(const texts: TArray<string>): Boolean;
+var
+    text: string;
+    nodes: Integer;
 begin
-    Result := '';
-    if (context <> '') or (Length(next_texts) > 0) or (Length(texts) = 0) or
-        (Length(texts) > c_texts) or (min_count < Length(texts)) then
-        Exit;
-    Result := string.Join(#1, texts);
-    if Length(Result) > c_length then
-        Result := '';
-end;
-
-function TncCharLmHost.plain_cache_get(const key: string; out logp: TArray<Single>): Boolean;
-begin
-    TMonitor.Enter(m_plain_cache);
-    try
-        Result := m_plain_cache.TryGetValue(key, logp);
-        if Result then
-            logp := Copy(logp);
-    finally
-        TMonitor.Exit(m_plain_cache);
+    // Conservative upper bound on the native trie's size including BOS.
+    // Never turn an oversized request into a successful partial cache hit.
+    Result := False;
+    if (Length(texts) = 0) or (Length(texts) > 256) then Exit;
+    nodes := 1;
+    for text in texts do
+    begin
+        if (text = '') or (Length(text) > 1024 - nodes) then Exit;
+        Inc(nodes, Length(text));
     end;
-end;
-
-procedure TncCharLmHost.plain_cache_put(const key: string; const logp: TArray<Single>);
-const
-    c_entries = 16384;
-begin
-    TMonitor.Enter(m_plain_cache);
-    try
-        if m_plain_cache.Count >= c_entries then
-            m_plain_cache.Clear;
-        m_plain_cache.AddOrSetValue(key, Copy(logp));
-    finally
-        TMonitor.Exit(m_plain_cache);
-    end;
+    Result := True;
 end;
 
 procedure TncCharLmHost.load;
@@ -427,8 +398,14 @@ function TncCharLmHost.score(const background: Boolean; const context: string;
     const query_chars: TArray<string>; const query_count: Integer;
     out logp: TArray<Single>; out next_chars: TArray<string>;
     out next_logp, query_logp: TArray<Single>): Integer;
+const
+    c_plain_entries = 65536;
 var
-    key: string;
+    missing: TArray<string>;
+    slots: TArray<Integer>;
+    scores, added: TArray<Single>;
+    at, n: Integer;
+    cacheable: Boolean;
 begin
     Result := -1;
     SetLength(logp, 0);
@@ -436,9 +413,36 @@ begin
     SetLength(next_logp, 0);
     SetLength(query_logp, 0);
     if not char_lm_ready then Exit;
-    key := plain_cache_key(context, texts, min_count, next_texts);
-    if (key <> '') and plain_cache_get(key, logp) then
-        Exit(Length(logp));
+    n := 0;
+    cacheable := (context = '') and (Length(next_texts) = 0) and (query_count = 0) and
+        (min_count = Length(texts)) and can_cache_plain_scores(texts);
+    if cacheable then
+    begin
+        SetLength(scores, Length(texts));
+        TMonitor.Enter(m_plain_cache);
+        try
+            for at := 0 to High(texts) do
+                if not m_plain_cache.TryGetValue(texts[at], scores[at]) then
+                begin
+                    if n = 0 then
+                    begin
+                        SetLength(missing, Length(texts));
+                        SetLength(slots, Length(texts));
+                    end;
+                    missing[n] := texts[at];
+                    slots[n] := at;
+                    Inc(n);
+                end;
+        finally
+            TMonitor.Exit(m_plain_cache);
+        end;
+        if n = 0 then
+        begin
+            logp := scores;
+            Exit(Length(texts));
+        end;
+        SetLength(missing, n);
+    end;
     if background then
     begin
         while TInterlocked.CompareExchange(m_foreground_waiting, 0, 0) > 0 do
@@ -455,10 +459,25 @@ begin
         end;
     end;
     try
-        Result := run_score(context, texts, min_count, max_nodes, next_texts, top_k,
-            query_chars, query_count, logp, next_chars, next_logp, query_logp);
-        if (key <> '') and (Result = Length(texts)) then
-            plain_cache_put(key, logp);
+        if not cacheable then
+            Exit(run_score(context, texts, min_count, max_nodes, next_texts, top_k,
+                query_chars, query_count, logp, next_chars, next_logp, query_logp));
+        if run_score('', missing, n, max_nodes, nil, 0, nil, 0, added,
+            next_chars, next_logp, query_logp) <> n then Exit;
+        TMonitor.Enter(m_plain_cache);
+        try
+            if m_plain_cache.Count + n > c_plain_entries then
+                m_plain_cache.Clear;
+            for at := 0 to n - 1 do
+            begin
+                scores[slots[at]] := added[at];
+                m_plain_cache.AddOrSetValue(missing[at], added[at]);
+            end;
+        finally
+            TMonitor.Exit(m_plain_cache);
+        end;
+        logp := scores;
+        Result := Length(texts);
     finally
         TMonitor.Exit(m_gate);
     end;

@@ -28,6 +28,7 @@ uses
     nc_tsf_display_attr,
     nc_tsf_edit_session,
     nc_punctuation_key_context,
+    nc_typed_document_text,
     nc_caret_anchor_policy,
     nc_ipc_client,
     nc_ipc_common,
@@ -129,6 +130,7 @@ type
         m_document_context_serial: UInt64;
         m_read_lock_surrounding_text: string;
         m_punctuation_key_context: TncPunctuationKeyContext;
+        m_typed_document: TncTypedDocumentText;
         m_read_lock_document_key: string;
         m_read_lock_surrounding_valid: Boolean;
         m_last_read_lock_capture_tick: UInt64;
@@ -333,7 +335,7 @@ type
         procedure capture_surrounding_text_under_lock(const context: ITfContext;
             const ec: TfEditCookie);
         procedure note_punctuation_key(const context: ITfContext;
-            const key_code: Word; const handled: Boolean);
+            const key_code: Word; const handled, from_test: Boolean);
         function maybe_update_surrounding_text(const context: ITfContext; const force: Boolean = False): Boolean;
         function update_surrounding_text(const context: ITfContext): Boolean;
         function update_composition(const context: ITfContext; const text: string): Boolean;
@@ -1048,6 +1050,7 @@ begin
     m_document_context_serial := 1;
     m_read_lock_surrounding_text := '';
     m_punctuation_key_context.clear;
+    m_typed_document.clear;
     m_read_lock_document_key := '';
     m_read_lock_surrounding_valid := False;
     m_last_read_lock_capture_tick := 0;
@@ -1395,6 +1398,10 @@ begin
                 [m_session_id, punctuation_preceding_char,
                 Ord(m_punctuation_key_context.has_digit)]));
     end;
+    // The characters keys typed into the document since the last key the host
+    // saw go first, so that its context holds them (an older host ignores it).
+    if m_typed_document.pending then
+        m_ipc_client.note_typed_text(m_session_id, m_typed_document.take);
     Result := m_ipc_client.process_key(m_session_id, key_code, key_state, handled, commit_text,
         display_text, input_mode, full_width_mode, punctuation_full_width, lookup_perf_info,
         m_input_epoch, m_candidate_click_window, selection_token, candidate_click,
@@ -3163,7 +3170,7 @@ begin
     Result := S_OK;
     try
         Result := on_test_key_down_core(context, wParam, lParam, eaten);
-        note_punctuation_key(context, Word(wParam), eaten <> 0);
+        note_punctuation_key(context, Word(wParam), eaten <> 0, True);
     except
         eaten := 0;
         log_tsf_boundary_exception('KeyEventSink.OnTestKeyDown');
@@ -3365,7 +3372,7 @@ begin
     try
         Result := on_key_down_core(context, wParam, lParam, eaten);
         if eaten = 0 then
-            note_punctuation_key(context, Word(wParam), False);
+            note_punctuation_key(context, Word(wParam), False, False);
     except
         eaten := 0;
         log_tsf_boundary_exception('KeyEventSink.OnKeyDown');
@@ -6703,6 +6710,7 @@ end;
 procedure TncTextService.rotate_document_context;
 begin
     m_punctuation_key_context.clear;
+    m_typed_document.clear;
     Inc(m_document_context_serial);
     if m_document_context_serial = 0 then
     begin
@@ -6720,12 +6728,13 @@ begin
 end;
 
 procedure TncTextService.note_punctuation_key(const context: ITfContext;
-    const key_code: Word; const handled: Boolean);
+    const key_code: Word; const handled, from_test: Boolean);
 var
     state: TncKeyState;
     keyboard: TKeyboardState;
     chars: array[0..3] of WideChar;
-    translated_char: Char;
+    translated_char, typed_char: Char;
+    passed, win_down: Boolean;
 begin
     state := build_key_state;
     translated_char := #0;
@@ -6752,6 +6761,22 @@ begin
         (m_logger <> nil) and (m_logger.level <= ll_debug) then
         m_logger.debug(Format('Decimal passed digit session=%s key=%d char=%d',
             [m_session_id, key_code, Ord(translated_char)]));
+    // What the key types into the document, for the context of an application
+    // whose text the read lock cannot give (TncTypedDocumentText).
+    // Nothing of a password field (the read lock's test of its window).
+    passed := not handled and (m_composition = nil) and (context <> nil) and
+        not is_password_window_context(context);
+    win_down := (GetKeyState(VK_LWIN) or GetKeyState(VK_RWIN)) and $8000 <> 0;
+    typed_char := #0;
+    if passed and not win_down and (not (state.ctrl_down or state.alt_down) or
+        (state.ctrl_down and state.alt_down)) and GetKeyboardState(keyboard) then
+    begin
+        // Flag 4 translates without changing the keyboard's dead-key state.
+        if ToUnicodeEx(key_code, MapVirtualKey(key_code, MAPVK_VK_TO_VSC),
+            keyboard, @chars[0], Length(chars), 4, GetKeyboardLayout(0)) = 1 then
+            typed_char := chars[0];
+    end;
+    m_typed_document.observe(key_code, state, win_down, typed_char, from_test, passed);
 end;
 
 procedure TncTextService.capture_surrounding_text_under_lock(
@@ -6781,6 +6806,7 @@ begin
         is_protected_input_scope(context, ec) then
     begin
         m_punctuation_key_context.clear;
+        m_typed_document.clear;
         clear_cached_snapshot;
         Exit;
     end;
