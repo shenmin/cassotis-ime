@@ -96,13 +96,15 @@ Wubi mixed input follows these rules:
 
 Manage shortcut codes and phrase text in **Settings > 自定义短语** (Custom phrases), immediately before the Advanced page. Add, edit, delete, reorder, or import/export a JSON file. Imports append to the existing list rather than replacing it.
 
-An exact shortcut match takes priority in the **one-key completion area**, using the normal text color. Press the completion key (Tab by default) to insert the literal phrase. Numbered candidates, Space, and number-key selection are unchanged. Typing beyond the shortcut ends the match; automatic completion resumes when no custom phrase matches.
+An exact shortcut match appears by default in the **one-key completion area**, using the normal text color. Press the completion key (Tab by default) to insert the literal phrase. Numbered candidates and Space are unchanged. Typing beyond the shortcut ends the match; automatic completion resumes when no custom phrase matches.
+
+A single-line phrase of up to four characters can be marked **作为首选** (as the first candidate). For example, map `ee` to 嗯嗯 and mark it: typing `ee` and pressing Space or `1` inserts it. The other candidates move down one place, the completion area does not repeat the phrase, and the completion key still inserts it. Longer phrases, or phrases containing line breaks or tabs, use the completion area only.
 
 Codes contain 1–32 ASCII letters and are case-insensitive. Full Pinyin and Double Pinyin both match the actual typed letters, without fuzzy matching. Duplicate codes are allowed, but Settings warns that only the first listed phrase appears; use Move up/Move down to change that priority. Up to 1,024 phrases are supported, each up to 4,096 characters. These manually defined phrases are separate from learned user words and do not train ordinary word ranking. Long previews are shortened without truncating the inserted text.
 
 | Key | Meaning | Default | Example |
 | --- | --- | --- | --- |
-| `items` | Ordered JSON array of `[shortcut, phrase text]` pairs | `[]` | `items=[["cx","春眠不觉晓，处处闻啼鸟"]]` |
+| `items` | Ordered JSON array of `[shortcut, phrase text]` pairs; an optional third item `true` makes the phrase the first candidate | `[]` | `items=[["ee","嗯嗯",true],["cx","春眠不觉晓，处处闻啼鸟"]]` |
 
 ---
 

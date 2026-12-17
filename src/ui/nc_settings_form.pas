@@ -459,10 +459,18 @@ function nc_create_user_words_form(const owner: TComponent; const entries: TncUs
 implementation
 
 uses
+    Vcl.Themes,
     nc_status_widget_appearance;
 
 type
     TncCustomPhraseGrid = class(TStringGrid)
+    private
+        procedure toggle_candidate(const ARow: Integer);
+    protected
+        function CanEditShow: Boolean; override;
+        procedure DrawCell(ACol, ARow: Longint; ARect: TRect; AState: TGridDrawState); override;
+        procedure KeyPress(var Key: Char); override;
+        procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     published
         property OnResize;
     end;
@@ -544,9 +552,9 @@ resourcestring
     STabFuzzyPinyin = '模糊拼音';
     STabShortcuts = '快捷键';
     STabCustomPhrases = '自定义短语';
-    SCustomPhraseHint = '完整输入快捷码时，短语显示在一键补全区，按一键补全键上屏（默认 Tab）。普通候选和空格选词不变。快捷码为 1–32 个英文字母，不区分大小写。';
-    SCustomPhraseOrder = '快捷码重复时，一键补全区只显示列表中的第一条；可用“上移 / 下移”调整顺序。';
-    SCustomPhraseDuplicate = '快捷码“%s”重复：一键补全区只显示列表中的第一条。';
+    SCustomPhraseHint = '快捷码为 1–32 个英文字母，不区分大小写。输入完整后，按一键补全键（默认 Tab）上屏。'#13#10'不超过 %d 个字符的单行短语可勾选“作为首选”，按空格上屏。';
+    SCustomPhraseOrder = '快捷码重复时，只显示列表中的第一条；可用“上移 / 下移”调整顺序。';
+    SCustomPhraseDuplicate = '快捷码“%s”重复：只显示列表中的第一条。';
     SCustomPhraseInvalidKey = '第 %d 行：快捷码只能使用 1–32 个英文字母。';
     SCustomPhraseInvalidText = '第 %d 行：请填写短语内容，最多 4096 个字符，不能包含控制字符（换行和制表符除外）。';
     SCustomPhraseTooMany = '最多可保存 1024 条自定义短语。';
@@ -4024,6 +4032,62 @@ begin
     end;
 end;
 
+function TncCustomPhraseGrid.CanEditShow: Boolean;
+begin
+    Result := (Col <> 2) and inherited CanEditShow;
+end;
+
+procedure TncCustomPhraseGrid.DrawCell(ACol, ARow: Longint; ARect: TRect;
+    AState: TGridDrawState);
+var box: TRect; size: Integer; state: TThemedButton;
+begin
+    if (ACol <> 2) or (ARow = 0) then
+    begin
+        inherited;
+        Exit;
+    end;
+    if not nc_custom_phrase_candidate_allowed(Cells[1, ARow]) then
+        state := tbCheckBoxUncheckedDisabled
+    else if Cells[2, ARow] = '1' then
+        state := tbCheckBoxCheckedNormal
+    else
+        state := tbCheckBoxUncheckedNormal;
+    size := scale_ui_for_dpi(14, CurrentPPI);
+    box := Rect(0, 0, size, size);
+    OffsetRect(box, ARect.Left + (ARect.Width - size) div 2,
+        ARect.Top + (ARect.Height - size) div 2);
+    StyleServices.DrawElement(Canvas.Handle, StyleServices.GetElementDetails(state), box);
+end;
+
+procedure TncCustomPhraseGrid.toggle_candidate(const ARow: Integer);
+begin
+    if (ARow < 1) or (ARow >= RowCount) or
+        not nc_custom_phrase_candidate_allowed(Cells[1, ARow]) then Exit;
+    if Cells[2, ARow] = '1' then SetEditText(2, ARow, '')
+    else SetEditText(2, ARow, '1');
+end;
+
+procedure TncCustomPhraseGrid.KeyPress(var Key: Char);
+begin
+    if Col <> 2 then
+    begin
+        inherited;
+        Exit;
+    end;
+    if Key = ' ' then toggle_candidate(Row);
+    Key := #0;
+end;
+
+procedure TncCustomPhraseGrid.MouseDown(Button: TMouseButton; Shift: TShiftState;
+    X, Y: Integer);
+var ACol, ARow: Longint;
+begin
+    inherited;
+    if Button <> mbLeft then Exit;
+    MouseToCell(X, Y, ACol, ARow);
+    if ACol = 2 then toggle_candidate(ARow);
+end;
+
 procedure TncSettingsForm.add_custom_phrase_controls;
 var panel: TPanel; hint: TLabel; top, idx: Integer;
     button: TncModernButton;
@@ -4031,7 +4095,7 @@ const captions: array[0..5] of string = ('新增', '删除', '上移', '下移',
 begin
     panel := create_section_group(Self, m_scroll_custom_phrases, '',
         scale_ui(c_first_section_top), 340);
-    hint := create_hint_label(Self, panel, SCustomPhraseHint,
+    hint := create_hint_label(Self, panel, Format(SCustomPhraseHint, [c_custom_phrase_max_candidate_chars]),
         scale_ui(c_label_left), scale_ui(c_untitled_section_inner_top), panel.Width - scale_ui(c_label_left * 2));
     hint.Anchors := [akLeft, akTop, akRight];
     top := hint.Top + hint.Height + scale_ui(10);
@@ -4041,7 +4105,7 @@ begin
     m_custom_phrase_grid.SetBounds(scale_ui(c_label_left), top,
         panel.Width - scale_ui(c_label_left * 2), scale_ui(200));
     m_custom_phrase_grid.Anchors := [akLeft, akTop, akRight];
-    m_custom_phrase_grid.ColCount := 2;
+    m_custom_phrase_grid.ColCount := 3;
     m_custom_phrase_grid.RowCount := 2;
     m_custom_phrase_grid.FixedCols := 0;
     m_custom_phrase_grid.FixedRows := 1;
@@ -4051,6 +4115,7 @@ begin
         goVertLine, goHorzLine, goEditing, goAlwaysShowEditor, goTabs, goThumbTracking];
     m_custom_phrase_grid.Cells[0, 0] := '快捷码';
     m_custom_phrase_grid.Cells[1, 0] := '短语内容';
+    m_custom_phrase_grid.Cells[2, 0] := '作为首选';
     m_custom_phrase_grid.OnSetEditText := on_custom_phrase_edit;
     TncCustomPhraseGrid(m_custom_phrase_grid).OnResize := on_custom_phrase_resize;
     on_custom_phrase_resize(nil);
@@ -4087,9 +4152,10 @@ begin
     if m_custom_phrase_grid = nil then Exit;
     dpi := m_custom_phrase_grid.CurrentPPI;
     m_custom_phrase_grid.ColWidths[0] := scale_ui_for_dpi(100, dpi);
+    m_custom_phrase_grid.ColWidths[2] := scale_ui_for_dpi(86, dpi);
     m_custom_phrase_grid.ColWidths[1] := Max(scale_ui_for_dpi(100, dpi),
         m_custom_phrase_grid.ClientWidth - m_custom_phrase_grid.ColWidths[0] -
-        scale_ui_for_dpi(24, dpi));
+        m_custom_phrase_grid.ColWidths[2] - scale_ui_for_dpi(24, dpi));
 end;
 
 procedure TncSettingsForm.load_custom_phrase_controls(const phrases: TncCustomPhraseList);
@@ -4102,11 +4168,14 @@ begin
         begin
             m_custom_phrase_grid.Cells[0, idx] := '';
             m_custom_phrase_grid.Cells[1, idx] := '';
+            m_custom_phrase_grid.Cells[2, idx] := '';
         end;
         for idx := 0 to High(phrases) do
         begin
             m_custom_phrase_grid.Cells[0, idx + 1] := phrases[idx].shortcut;
             m_custom_phrase_grid.Cells[1, idx + 1] := phrases[idx].text;
+            if phrases[idx].as_candidate and nc_custom_phrase_candidate_allowed(phrases[idx].text) then
+                m_custom_phrase_grid.Cells[2, idx + 1] := '1';
         end;
     finally
         m_loading_custom_phrases := False;
@@ -4137,6 +4206,8 @@ begin
         if error_text <> '' then Exit(False);
         phrases[count].shortcut := key;
         phrases[count].text := text;
+        phrases[count].as_candidate := (m_custom_phrase_grid.Cells[2, idx] = '1') and
+            nc_custom_phrase_candidate_allowed(text);
         Inc(count);
     end;
     SetLength(phrases, count);
@@ -4173,6 +4244,12 @@ procedure TncSettingsForm.on_custom_phrase_edit(Sender: TObject; ACol, ARow: Lon
     const Value: string);
 begin
     if m_loading_custom_phrases then Exit;
+    if (ACol = 1) and (ARow > 0) then
+    begin
+        if not nc_custom_phrase_candidate_allowed(Value) then
+            m_custom_phrase_grid.Cells[2, ARow] := '';
+        m_custom_phrase_grid.Invalidate;
+    end;
     update_custom_phrase_notice;
     mark_dirty(Sender);
 end;
@@ -4211,6 +4288,7 @@ begin
     begin
         m_custom_phrase_grid.Cells[0, 1] := '';
         m_custom_phrase_grid.Cells[1, 1] := '';
+        m_custom_phrase_grid.Cells[2, 1] := '';
     end;
     update_custom_phrase_notice;
     mark_dirty(Sender);
@@ -4223,7 +4301,7 @@ begin
     target := row - 1;
     if TComponent(Sender).Tag = 3 then target := row + 1;
     if (row < 1) or (target < 1) or (target >= m_custom_phrase_grid.RowCount) then Exit;
-    for col := 0 to 1 do
+    for col := 0 to m_custom_phrase_grid.ColCount - 1 do
     begin
         value := m_custom_phrase_grid.Cells[col, row];
         m_custom_phrase_grid.Cells[col, row] := m_custom_phrase_grid.Cells[col, target];

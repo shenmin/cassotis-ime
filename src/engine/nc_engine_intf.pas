@@ -760,7 +760,7 @@ type
         m_debug_typed_share: Double;
         m_completion_feedback_origin_prefix: string;
         m_allow_one_key_completion_lookup: Boolean;
-        m_custom_phrases: TDictionary<string, string>;
+        m_custom_phrases: TDictionary<string, TncCustomPhrase>;
         m_custom_phrase_config: TncCustomPhraseList;
         m_visible_candidates_cache: TncCandidateList;
         m_visible_candidate_source_indices_cache: TArray<Integer>;
@@ -1394,7 +1394,13 @@ type
             out completion_score: Integer): Boolean;
         procedure refresh_one_key_completion;
         procedure reload_custom_phrases;
+        function match_custom_phrase(out phrase: TncCustomPhrase): Boolean;
+        function custom_candidate_text: string;
+        function prepend_custom_candidate(var pool: TncCandidateList;
+            var sources: TArray<Integer>): Boolean;
+        procedure prepare_direct_candidate_pool;
         function try_refresh_custom_phrase: Boolean;
+        procedure commit_custom_phrase(const text: string);
         procedure refresh_exact_tail_completion;
         procedure refresh_partial_syllable_completion;
         function try_typed_memory_completion(const base: TncTabBase;
@@ -5779,7 +5785,7 @@ var
     dictionary_changed: Boolean;
     input_scheme_changed: Boolean;
     fuzzy_pinyin_changed: Boolean;
-    custom_phrases_changed: Boolean;
+    custom_phrases_changed, refresh_custom_phrase: Boolean;
     previous_page_size: Integer;
 begin
     previous_config := m_config;
@@ -5794,6 +5800,9 @@ begin
         m_custom_phrase_config, config.custom_phrases);
     m_config := config;
     if custom_phrases_changed then reload_custom_phrases;
+    refresh_custom_phrase := custom_phrases_changed or
+        ((previous_config.input_mode <> m_config.input_mode) and
+        (Length(m_config.custom_phrases) > 0));
     nc_normalize_shortcut_config(m_config.shortcuts);
     m_config.one_key_completion_key :=
         nc_normalize_one_key_completion_key(
@@ -5809,7 +5818,7 @@ begin
     // The Wubi table is read when the mixed scheme comes on, not on a key.
     if m_config.wubi_mixed then
         get_wubi_table;
-    if (previous_page_size <> get_candidate_page_size) or
+    if refresh_custom_phrase or (previous_page_size <> get_candidate_page_size) or
         (previous_config.candidate_expand_on_paging <>
         m_config.candidate_expand_on_paging) then
     begin
@@ -5820,6 +5829,7 @@ begin
         SetLength(m_visible_candidate_source_indices_cache, 0);
         m_visible_candidates_cache_valid := False;
         m_long_visible_candidate_pool_cache_valid := False;
+        if m_quick_input.exclusive or m_wubi_page then prepare_direct_candidate_pool;
     end;
     if m_dictionary <> nil then
     begin
@@ -5848,13 +5858,11 @@ begin
             normalize_page_and_selection;
         end;
     end;
-    if (previous_config.auto_english <> m_config.auto_english) or
+    if custom_phrases_changed or (previous_config.auto_english <> m_config.auto_english) or
         (previous_config.full_width_mode <> m_config.full_width_mode) or
         (previous_config.input_mode <> m_config.input_mode) then
         refresh_raw_input_candidate;
-    if custom_phrases_changed or
-        ((previous_config.input_mode <> m_config.input_mode) and
-        (Length(m_config.custom_phrases) > 0)) then
+    if refresh_custom_phrase then
     begin
         clear_one_key_completion;
         clear_one_key_completion_feedback_target;
@@ -7096,7 +7104,7 @@ begin
     m_config.custom_phrases := Copy(m_config.custom_phrases);
     m_custom_phrase_config := Copy(m_config.custom_phrases);
     if m_custom_phrases = nil then
-        m_custom_phrases := TDictionary<string, string>.Create
+        m_custom_phrases := TDictionary<string, TncCustomPhrase>.Create
     else
         m_custom_phrases.Clear;
     for phrase in m_config.custom_phrases do
@@ -7104,32 +7112,108 @@ begin
         key := nc_custom_phrase_key(phrase.shortcut);
         if (key <> '') and nc_custom_phrase_text_valid(phrase.text) and
             not m_custom_phrases.ContainsKey(key) then
-            m_custom_phrases.Add(key, phrase.text);
+            m_custom_phrases.Add(key, phrase);
     end;
 end;
 
-function TncEngine.try_refresh_custom_phrase: Boolean;
-var key, text: string;
+function TncEngine.match_custom_phrase(out phrase: TncCustomPhrase): Boolean;
 begin
     Result := False;
     if (m_custom_phrases = nil) or (m_custom_phrases.Count = 0) or
         (m_config.input_mode <> im_chinese) or (m_confirmed_text <> '') or
         m_has_pending_commit then Exit;
     // Match the keys, not decoded double-pinyin, fuzzy or typo-corrected spelling.
+    Result := m_custom_phrases.TryGetValue(LowerCase(m_composition_display_text), phrase);
+end;
+
+function TncEngine.custom_candidate_text: string;
+var phrase: TncCustomPhrase;
+begin
+    Result := '';
+    if match_custom_phrase(phrase) and phrase.as_candidate and
+        nc_custom_phrase_candidate_allowed(phrase.text) then
+        Result := phrase.text;
+end;
+
+// Only the displayed pages include the shortcut. Its letters are not a
+// reading, and must not enter the decoder, its incremental state or learning.
+function TncEngine.prepend_custom_candidate(var pool: TncCandidateList;
+    var sources: TArray<Integer>): Boolean;
+var text, shown, other: string; idx, at: Integer;
+begin
+    text := custom_candidate_text;
+    Result := text <> '';
+    if not Result then Exit;
+    shown := text;
+    if m_config.dictionary_variant = dv_traditional then
+        shown := nc_simplified_to_traditional(text);
+    at := Length(pool);
+    for idx := 0 to High(pool) do
+        if pool[idx].comment = '' then
+        begin
+            other := pool[idx].text;
+            if m_config.dictionary_variant = dv_traditional then
+                other := nc_simplified_to_traditional(other);
+            if other = shown then
+            begin
+                at := idx;
+                Break;
+            end;
+        end;
+    if at = Length(pool) then
+    begin
+        SetLength(pool, at + 1);
+        SetLength(sources, at + 1);
+    end;
+    for idx := at downto 1 do
+    begin
+        pool[idx] := pool[idx - 1];
+        sources[idx] := sources[idx - 1];
+    end;
+    pool[0] := Default(TncCandidate);
+    pool[0].text := text;
+    pool[0].source := cs_custom_phrase;
+    sources[0] := -1;
+end;
+
+// Quick commands and Wubi bypass the pinyin presentation filters.
+procedure TncEngine.prepare_direct_candidate_pool;
+var idx: Integer;
+begin
+    m_long_visible_candidate_pool_cache := Copy(m_candidates);
+    SetLength(m_long_visible_candidate_pool_source_indices_cache, Length(m_candidates));
+    for idx := 0 to High(m_candidates) do
+        m_long_visible_candidate_pool_source_indices_cache[idx] := idx;
+    m_long_visible_candidate_pool_cache_valid := prepend_custom_candidate(
+        m_long_visible_candidate_pool_cache, m_long_visible_candidate_pool_source_indices_cache);
+    if m_long_visible_candidate_pool_cache_valid then
+    begin
+        m_long_visible_candidate_pool_cache_key :=
+            get_long_visible_candidate_pool_cache_key(get_candidate_page_size);
+        m_long_visible_candidate_pool_source_signature := get_candidate_state_signature;
+    end;
+end;
+
+function TncEngine.try_refresh_custom_phrase: Boolean;
+var phrase: TncCustomPhrase; key: string;
+begin
+    Result := match_custom_phrase(phrase);
+    if not Result then Exit;
     key := LowerCase(m_composition_display_text);
-    if (key = '') or not m_custom_phrases.TryGetValue(key, text) then Exit;
     if (m_one_key_completion.source <> okcs_custom_phrase) or
-        (m_one_key_completion.text <> text) or
+        (m_one_key_completion.text <> phrase.text) or
         (m_one_key_completion_query_prefix <> key) then
     begin
         clear_one_key_completion;
         clear_one_key_completion_feedback_target;
-        m_one_key_completion.text := text;
+        m_one_key_completion.text := phrase.text;
         m_one_key_completion.source := okcs_custom_phrase;
         m_one_key_completion_query_prefix := key;
         m_one_key_completion_score := MaxInt;
+        // Space or a number can arrive before the host asks for a page.
+        if phrase.as_candidate and nc_custom_phrase_candidate_allowed(phrase.text) then
+            get_candidates;
     end;
-    Result := True;
 end;
 
 procedure TncEngine.clear_one_key_completion;
@@ -7580,7 +7664,7 @@ begin
     syllables := get_effective_compact_pinyin_syllables(m_composition_text, False);
     visible_top := '';
     for idx := 0 to High(m_visible_candidates_cache) do
-        if (m_visible_candidates_cache[idx].source <> cs_emoji) and
+        if not (m_visible_candidates_cache[idx].source in [cs_emoji, cs_custom_phrase]) and
             (Trim(m_visible_candidates_cache[idx].comment) = '') and
             (Trim(m_visible_candidates_cache[idx].text) <> '') and
             (get_candidate_text_unit_count(Trim(m_visible_candidates_cache[idx].text)) =
@@ -9926,6 +10010,15 @@ begin
     Result := text = m_first_page_top_text;
 end;
 
+procedure TncEngine.commit_custom_phrase(const text: string);
+begin
+    // Literal text: preserve whitespace and never teach the shortcut as pinyin.
+    clear_one_key_completion_feedback_target;
+    set_pending_commit(text, '', False, '', True, '', False, False, '', True);
+    m_quick_input.pending_commit := True;
+    clear_one_key_completion;
+end;
+
 function TncEngine.accept_one_key_completion: Boolean;
 var
     completion_text: string;
@@ -9964,13 +10057,7 @@ begin
     begin
         Result := completion.text <> '';
         if not Result then Exit;
-        clear_one_key_completion_feedback_target;
-        set_pending_commit(completion.text, '', False, '', True, '', False,
-            False, '', True);
-        // Literal expansion uses the non-learning quick-text commit path,
-        // including preserving whitespace and clearing pinyin history.
-        m_quick_input.pending_commit := True;
-        clear_one_key_completion;
+        commit_custom_phrase(completion.text);
         Exit;
     end;
     completion_text := Trim(completion.text);
@@ -10158,7 +10245,6 @@ function TncEngine.build_quick_input_candidates: Boolean;
 var
     kind: TncQuickInputKind;
     shortcuts: TncCandidateList;
-    idx: Integer;
     was_explicit: Boolean;
 begin
     was_explicit := m_quick_input.explicit_mode;
@@ -10243,12 +10329,7 @@ begin
     m_selected_index := 0;
     m_candidate_navigation_started := False;
     m_candidate_paging_expanded := False;
-    // Reuse the normal page snapshots and click generation checks, not the
-    // pinyin presentation filters (which discard non-Han symbol candidates).
-    m_long_visible_candidate_pool_cache := Copy(m_candidates);
-    SetLength(m_long_visible_candidate_pool_source_indices_cache, Length(m_candidates));
-    for idx := 0 to High(m_candidates) do
-        m_long_visible_candidate_pool_source_indices_cache[idx] := idx;
+    prepare_direct_candidate_pool;
 end;
 
 function TncEngine.get_wubi_table: TncWubiTable;
@@ -10345,7 +10426,7 @@ begin
     if Length(sources) <> Length(Result) then Exit;
     count := 0;
     for idx := 0 to High(Result) do
-        if Result[idx].source <> cs_emoji then
+        if not (Result[idx].source in [cs_emoji, cs_custom_phrase]) then
         begin
             Result[count] := Result[idx];
             sources[count] := sources[idx];
@@ -10476,8 +10557,6 @@ begin
 end;
 
 procedure TncEngine.set_wubi_page(const entries: TncCandidateList);
-var
-    idx: Integer;
 begin
     clear_keystroke_decode_state;
     clear_one_key_completion;
@@ -10494,12 +10573,7 @@ begin
     m_selected_index := 0;
     m_candidate_navigation_started := False;
     m_candidate_paging_expanded := False;
-    // As quick input does: the page snapshots and click checks, none of the
-    // pinyin presentation filters.
-    m_long_visible_candidate_pool_cache := Copy(m_candidates);
-    SetLength(m_long_visible_candidate_pool_source_indices_cache, Length(m_candidates));
-    for idx := 0 to High(m_candidates) do
-        m_long_visible_candidate_pool_source_indices_cache[idx] := idx;
+    prepare_direct_candidate_pool;
 end;
 
 function TncEngine.build_wubi_candidates: Boolean;
@@ -11044,6 +11118,7 @@ begin
     // letters read as full pinyin (no page of Wubi entries alone then).
     Result := False;
     if (not m_wubi_page) or (Length(m_wubi_code) <> 4) or (m_wubi_table = nil) then Exit;
+    if custom_candidate_text <> '' then Exit;
     entries := m_wubi_table.lookup(m_wubi_code);
     if (Length(entries) <> 1) or (entries[0].kind = wek_lexicon_word) then Exit;
     set_pending_commit(entries[0].text, '', False, '', False, '', False, False, '', True);
@@ -11115,6 +11190,7 @@ begin
             m_raw_input_debug := '[english state=first chosen=1]';
         Exit;
     end;
+    if custom_candidate_text <> '' then Exit;
     evidence := nc_english_evidence(raw);
     capital := raw <> key;
     learned := (m_dictionary <> nil) and
@@ -11167,7 +11243,7 @@ begin
     reading_is_user := False;
     for candidate in page do
         if (Trim(candidate.comment) = '') and
-            (not (candidate.source in [cs_quick_input, cs_emoji])) and
+            (not (candidate.source in [cs_quick_input, cs_emoji, cs_custom_phrase])) and
             (Trim(candidate.text) <> '') and (Ord(Trim(candidate.text)[1]) > $7F) then
         begin
             if Length(readings) = 0 then reading_is_user := candidate.source = cs_user;
@@ -158198,6 +158274,7 @@ var
         visible_candidates: TncCandidateList;
         visible_index: Integer;
         mapped_index: Integer;
+        has_shortcut: Boolean;
 
         function try_use_visible_prefix_partial_for_default_selection(
             const raw_candidate: TncCandidate; out out_visible_candidate: TncCandidate): Boolean;
@@ -158356,7 +158433,10 @@ var
     begin
         normalize_page_and_selection;
         page_size := get_candidate_page_size;
-        if (use_visible_selection or visible_page_holds_emoji) and
+        has_shortcut := custom_candidate_text <> '';
+        if has_shortcut and not visible_selection_cache_is_current then
+            get_candidates;
+        if (use_visible_selection or has_shortcut or visible_page_holds_emoji) and
             visible_selection_cache_is_current then
         begin
             visible_index := m_selected_index;
@@ -159168,6 +159248,11 @@ var
                 m_dictionary.is_user_entry(head_key_local, head_text_local));
         end;
     begin
+        if selected.source = cs_custom_phrase then
+        begin
+            commit_custom_phrase(selected.text);
+            Exit(True);
+        end;
         if selected.source in [cs_wubi, cs_emoji] then
         begin
             set_pending_commit(selected.text, '', False, '', False, '', False,
@@ -159664,6 +159749,11 @@ begin
                         Exit(True);
                     end;
                     get_selected_candidate(candidate, m_quick_input.kind <> qik_none);
+                    if candidate.source = cs_custom_phrase then
+                    begin
+                        commit_custom_phrase(candidate.text + punct_text);
+                        Exit(True);
+                    end;
                     if candidate.source in [cs_wubi, cs_emoji] then
                     begin
                         set_pending_commit(candidate.text + punct_text,
@@ -189690,7 +189780,7 @@ var
             if (Length(Result) < visible_page_size) and (count > Length(Result)) and
                 (m_quick_input.kind <> qik_date_alias) and
                 (Length(m_wubi_additions) = 0) and (Length(m_wubi_followers) = 0) and
-                not emoji_page_wanted then Exit;
+                not emoji_page_wanted and (custom_candidate_text = '') then Exit;
             SetLength(pool, count);
             SetLength(sources, count);
             m_long_visible_candidate_pool_cache := pool;
@@ -189891,10 +189981,13 @@ var
         // go into the frozen pages, not into the candidates, so that paging
         // shows every candidate once; the candidates an emoji displaces go to
         // the next page.
-        procedure add_emoji_to_pages;
+        procedure decorate_candidate_pages;
         var pool: TncCandidateList; sources: TArray<Integer>; idx, kept_last: Integer;
+            want_emoji, has_custom: Boolean;
         begin
-            if (m_page_index <> 0) or not emoji_page_wanted then Exit;
+            if m_page_index <> 0 then Exit;
+            want_emoji := emoji_page_wanted;
+            if not want_emoji and (custom_candidate_text = '') then Exit;
             if long_visible_candidate_pool_cache_is_current(visible_page_size) then
             begin
                 pool := Copy(m_long_visible_candidate_pool_cache);
@@ -189911,17 +190004,18 @@ var
             // places a Wubi typist knows: no emoji there (a page of the
             // code's entries alone has none either, emoji_page_wanted).
             for idx := 0 to High(pool) do
-                if pool[idx].source = cs_wubi then Exit;
+                if pool[idx].source = cs_wubi then want_emoji := False;
+            has_custom := prepend_custom_candidate(pool, sources);
             // The split word keeps the last place of the first page
             // (keep_visible_split_syllable_word) whatever emoji come before.
             kept_last := -1;
             if split_syllable_word_wanted then
                 for idx := 0 to Min(High(pool), visible_page_size - 1) do
-                    if (Trim(pool[idx].comment) = '') and
+                    if (pool[idx].source <> cs_custom_phrase) and (Trim(pool[idx].comment) = '') and
                         (Trim(pool[idx].text) = m_split_syllable_word[0].text) then
                         kept_last := idx;
-            if not nc_insert_emoji_into_pages(pool, sources, visible_page_size,
-                emoji_for_candidate, kept_last) then Exit;
+            if not (want_emoji and nc_insert_emoji_into_pages(pool, sources, visible_page_size,
+                emoji_for_candidate, kept_last)) and not has_custom then Exit;
             m_long_visible_candidate_pool_cache := pool;
             m_long_visible_candidate_pool_source_indices_cache := sources;
             m_long_visible_candidate_pool_cache_key :=
@@ -190200,7 +190294,7 @@ var
                     m_long_visible_candidate_pool_source_indices_cache, 0,
                     visible_page_size, Result, visible_source_indices);
             end;
-            add_emoji_to_pages;
+            decorate_candidate_pages;
             cache_visible_candidate_page(Result, visible_source_indices, visible_page_size);
         finally
             emitted_visible_texts.Free;
@@ -190496,7 +190590,7 @@ begin
     single_chars_lm_ordered := False;
     if m_quick_input.exclusive or m_wubi_page then
     begin
-        nc_copy_candidate_page(m_candidates,
+        nc_copy_candidate_page(m_long_visible_candidate_pool_cache,
             m_long_visible_candidate_pool_source_indices_cache,
             m_page_index, get_candidate_page_size, Result, cached_page_sources);
         cache_visible_candidate_page(Result, cached_page_sources, get_candidate_page_size);
@@ -190599,6 +190693,14 @@ begin
             normalize_page_and_selection;
             note_display_phase('shortexact');
             build_current_page_result;
+        end
+        else if custom_candidate_text <> '' then
+        begin
+            prepare_direct_candidate_pool;
+            nc_copy_candidate_page(m_long_visible_candidate_pool_cache,
+                m_long_visible_candidate_pool_source_indices_cache, 0,
+                visible_page_size, Result, cached_page_sources);
+            cache_visible_candidate_page(Result, cached_page_sources, visible_page_size);
         end;
         Exit;
     end;
@@ -191092,7 +191194,12 @@ end;
 
 function TncEngine.get_one_key_completion_raw: TncOneKeyCompletion;
 begin
-    if try_refresh_custom_phrase then Exit(m_one_key_completion);
+    if try_refresh_custom_phrase then
+    begin
+        // As for other hints repeating the first candidate, Tab still works.
+        if custom_candidate_text <> '' then Exit(Default(TncOneKeyCompletion));
+        Exit(m_one_key_completion);
+    end;
     if m_one_key_completion.source = okcs_custom_phrase then
         clear_one_key_completion;
     if m_quick_input.kind = qik_address then
@@ -191766,7 +191873,7 @@ begin
         end
         else
             for idx := 0 to High(m_visible_candidates_cache) do
-                if (m_visible_candidates_cache[idx].source <> cs_emoji) and
+                if not (m_visible_candidates_cache[idx].source in [cs_emoji, cs_custom_phrase]) and
                     (Trim(m_visible_candidates_cache[idx].comment) = '') and
                     (Trim(m_visible_candidates_cache[idx].text) <> '') and
                     (get_candidate_text_unit_count(Trim(m_visible_candidates_cache[idx].text)) = count) then
@@ -192158,7 +192265,7 @@ begin
         Exit(Copy(m_visible_candidates_cache));
     if m_quick_input.exclusive or m_wubi_page then
     begin
-        nc_copy_candidate_page(m_candidates,
+        nc_copy_candidate_page(m_long_visible_candidate_pool_cache,
             m_long_visible_candidate_pool_source_indices_cache, page_index,
             page_size, Result, sources);
         Exit;

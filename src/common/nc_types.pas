@@ -42,7 +42,8 @@ type
     // cs_wubi: an entry of the Wubi 86 code table (the Wubi/pinyin mixed
     // scheme); it commits as typed and teaches nothing. cs_emoji: an emoji
     // after its word (nc_emoji), the same; the window draws it in colour.
-    TncCandidateSource = (cs_rule, cs_user, cs_quick_input, cs_wubi, cs_emoji);
+    TncCandidateSource = (cs_rule, cs_user, cs_quick_input, cs_wubi, cs_emoji,
+        cs_custom_phrase);
     TncCandidateDisplayKind = (cdk_default, cdk_lm_compound, cdk_sentence_prefix);
     TncLogLevel = (ll_debug, ll_info, ll_warn, ll_error);
 
@@ -268,6 +269,7 @@ type
     TncCustomPhrase = record
         shortcut: string;
         text: string;
+        as_candidate: Boolean;
     end;
     TncCustomPhraseList = TArray<TncCustomPhrase>;
 
