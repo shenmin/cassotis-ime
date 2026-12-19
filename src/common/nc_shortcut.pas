@@ -77,6 +77,12 @@ function nc_candidate_page_key_matches_next(
     const key_state: TncKeyState): Boolean;
 function nc_composition_navigation_skips_host_test(const key_code: Word;
     const key_state: TncKeyState): Boolean;
+// Ctrl+Left and Ctrl+Right move the caret of the keys being typed a letter at
+// a time. The host hands the engine no other Ctrl or Alt chord but the
+// toggles, and these two only while the engine has keys to edit
+// (preedit_caret is 0 or more).
+function nc_ctrl_moves_preedit_caret(const key_code: Word;
+    const key_state: TncKeyState; const preedit_caret: Integer): Boolean;
 function nc_normalize_second_third_candidate_keys(
     const keys: TncSecondThirdCandidateKeys): TncSecondThirdCandidateKeys;
 function nc_second_third_candidate_keys_to_text(
@@ -151,6 +157,14 @@ begin
         VK_OEM_COMMA, VK_OEM_PERIOD, VK_OEM_1:
             Result := True;
     end;
+end;
+
+function nc_ctrl_moves_preedit_caret(const key_code: Word;
+    const key_state: TncKeyState; const preedit_caret: Integer): Boolean;
+begin
+    Result := key_state.ctrl_down and not key_state.shift_down and
+        not key_state.alt_down and ((key_code = VK_LEFT) or (key_code = VK_RIGHT)) and
+        (preedit_caret >= 0);
 end;
 
 function normalize_key_code(const key_code: Word): Word;

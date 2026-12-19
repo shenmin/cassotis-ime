@@ -260,6 +260,8 @@ type
         function reload_config(const force: Boolean): Boolean;
         procedure reload_config_if_needed;
         function get_or_create_session(const session_id: string): TncHostSession;
+        function ctrl_chord_edits_keys(const session_id: string; const key_code: Word;
+            const key_state: TncKeyState): Boolean;
         procedure apply_global_engine_config_locked(const config: TncEngineConfig);
         procedure apply_background_char_lm_variant;
         procedure sync_session_config_locked(const session: TncHostSession);
@@ -2884,6 +2886,25 @@ begin
     end;
 end;
 
+function TncEngineHost.ctrl_chord_edits_keys(const session_id: string; const key_code: Word;
+    const key_state: TncKeyState): Boolean;
+var
+    session: TncHostSession;
+begin
+    // Ctrl+Left and Ctrl+Right move the caret of the keys a letter at a time.
+    // A session that does not exist yet holds no keys: no cold session is
+    // created for the chord.
+    Result := False;
+    if not nc_ctrl_moves_preedit_caret(key_code, key_state, 0) then Exit;
+    m_lock.Acquire;
+    try
+        if m_sessions.TryGetValue(session_id, session) and (session.engine <> nil) then
+            Result := nc_ctrl_moves_preedit_caret(key_code, key_state, session.engine.preedit_caret);
+    finally
+        m_lock.Release;
+    end;
+end;
+
 function TncEngineHost.test_key(const session_id: string; const key_code: Word; const key_state: TncKeyState;
     out handled: Boolean): Boolean;
 var
@@ -2909,7 +2930,8 @@ begin
     begin
         if nc_shortcut_matches(m_config.shortcuts.input_mode_toggle, key_code, key_state) or
             nc_shortcut_matches(m_config.shortcuts.full_width_toggle, key_code, key_state) or
-            nc_shortcut_matches(m_config.shortcuts.punctuation_toggle, key_code, key_state) then
+            nc_shortcut_matches(m_config.shortcuts.punctuation_toggle, key_code, key_state) or
+            ctrl_chord_edits_keys(session_id, key_code, key_state) then
         begin
             // fall through
         end
@@ -3055,7 +3077,8 @@ begin
     begin
         if nc_shortcut_matches(m_config.shortcuts.input_mode_toggle, key_code, key_state) or
             nc_shortcut_matches(m_config.shortcuts.full_width_toggle, key_code, key_state) or
-            nc_shortcut_matches(m_config.shortcuts.punctuation_toggle, key_code, key_state) then
+            nc_shortcut_matches(m_config.shortcuts.punctuation_toggle, key_code, key_state) or
+            ctrl_chord_edits_keys(session_id, key_code, key_state) then
         begin
             // fall through
         end
