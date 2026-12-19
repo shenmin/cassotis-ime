@@ -469,6 +469,13 @@ type
         // character after top1_text is asked for, and shown at the share a
         // syllable being typed needs (c_char_lm_partial_min_probability).
         sure_next_only: Boolean;
+        // The complete syllables of the input (at most c_char_lm_reading_syllables)
+        // and the dictionary's characters of each, heaviest first: the worker
+        // reads them itself after the text before the input
+        // (nc_char_lm_extend_readings), beside the page's reading. Empty:
+        // the page's reading alone.
+        reading_syllables: TArray<string>;
+        reading_chars: TArray<TArray<string>>;
     end;
 
     { The reading a Tab hint continued at a syllable end of the composition:
@@ -518,6 +525,13 @@ type
         // the share the model gives that syllable's own characters among
         // those the letters can begin (-1: not asked).
         typed_share: Double;
+        // The answer continues base_text, a reading of the typed syllables
+        // the worker chose (the page's first reading or one the model rates
+        // higher after the text before the input): suffix_text is the next
+        // character, or with partial the character of the syllable being
+        // typed (suffix_pinyin_path its syllable).
+        reading: Boolean;
+        base_text: string;
     end;
 
     IncLongLocalRepair = interface
@@ -755,9 +769,18 @@ type
         m_partial_completion_key: string;
         // The last neural hint shown: it stays while the keys type on along it.
         m_tab_carry: TncOneKeyCompletion;
+        // The hint shown is the one carried from the key before, and the
+        // worker is asked beside it (letters that could end a syllable): its
+        // answer on its own reading takes the hint's place.
+        m_tab_carry_pending: Boolean;
         // Diagnostics: the typed syllable's share in the worker's answer at
         // this key (-1: not asked).
         m_debug_typed_share: Double;
+        // Diagnostics: the kind of the worker's answer applied at this key
+        // (P a syllable's character, N a short input's next character, L the
+        // Tab tree's LM next character, W its word; the base's rank, the
+        // units re-read and the extension's length).
+        m_debug_tab_answer: string;
         m_completion_feedback_origin_prefix: string;
         m_allow_one_key_completion_lookup: Boolean;
         m_custom_phrases: TDictionary<string, TncCustomPhrase>;
@@ -785,6 +808,10 @@ type
         m_has_forced_visible_top_candidate: Boolean;
         m_forced_visible_top_from_incremental_lm_prefix: Boolean;
         m_dictionary: TncDictionaryProvider;
+        // begin_dictionary_reads: the depth, and the dictionary whose read
+        // batch it began.
+        m_dictionary_read_depth: Integer;
+        m_dictionary_read_owner: TncDictionaryProvider;
         m_cached_dictionary_simplified: TncDictionaryProvider;
         m_cached_dictionary_traditional: TncDictionaryProvider;
         m_defer_optional_dictionary_models: Boolean;
@@ -1002,6 +1029,10 @@ type
         m_local_repair_query_key, m_local_repair_text, m_local_repair_draft: string;
         m_local_repair_original_path: string;
         m_local_repair_validated: TncValidatedRepairPath;
+        // The text the repair's gate refused and that takes the page's second
+        // complete sentence (c_long_repair_second_floor), with its dictionary
+        // path.
+        m_local_repair_second_validated: TncValidatedRepairPath;
         // The short-phrase stage's answer for the input it was asked about.
         m_short_phrase_key, m_short_phrase_debug: string;
         m_short_phrase_refused_key: string;
@@ -1119,6 +1150,28 @@ type
         function get_one_key_completion_raw: TncOneKeyCompletion;
         function get_display_text_raw: string;
         function commit_text_raw(out out_text: string): Boolean;
+        { The dictionary's lookups of a call from outside share one read
+          transaction (TncDictionaryProvider.begin_read_batch); nested calls
+          count. The public methods below call their _unbatched forms between
+          the two. }
+        procedure begin_dictionary_reads;
+        procedure end_dictionary_reads;
+        procedure debug_set_composition_text_unbatched(const text: string);
+        function process_key_unbatched(const key_code: Word; const key_state: TncKeyState): Boolean;
+        function get_candidates_unbatched: TncCandidateList;
+        function debug_query_one_key_completion_unbatched(const query_text: string;
+            const left_context: string): TncOneKeyCompletion;
+        function apply_one_key_rerank_unbatched(const request: TncOneKeyRerankRequest;
+            const chosen: Integer): Boolean;
+        function apply_long_neural_completion_unbatched(
+            const request: TncLongNeuralCompletionRequest;
+            const completion_result: TncLongNeuralCompletionResult): Boolean;
+        function get_long_neural_completion_request_unbatched(
+            out request: TncLongNeuralCompletionRequest): Boolean;
+        function activate_candidate_page_unbatched(const page_index, selected_index: Integer): Boolean;
+        function get_one_key_completion_unbatched: TncOneKeyCompletion;
+        function get_candidate_page_snapshot_unbatched(const page_index: Integer): TncCandidateList;
+        function commit_text_unbatched(out out_text: string): Boolean;
         function get_candidate_state_signature: UInt64;
         function get_long_visible_candidate_pool_cache_key(
             const page_size: Integer): string;
@@ -1403,6 +1456,11 @@ type
         procedure commit_custom_phrase(const text: string);
         procedure refresh_exact_tail_completion;
         procedure refresh_partial_syllable_completion;
+        procedure refresh_partial_syllable_request;
+        procedure attach_tab_readings;
+        function apply_reading_completion(
+            const request: TncLongNeuralCompletionRequest;
+            const completion_result: TncLongNeuralCompletionResult): Boolean;
         function try_typed_memory_completion(const base: TncTabBase;
             const base_query, letters: string): Boolean;
         procedure learn_typed_text(const committed_text: string);
@@ -1606,6 +1664,7 @@ type
         // Runners only: the typed syllable's share in the worker's answer at
         // this key (-1: not asked).
         property debug_tab_typed_share: Double read m_debug_typed_share;
+        property debug_tab_answer: string read m_debug_tab_answer;
         function get_long_neural_completion_request(
             out request: TncLongNeuralCompletionRequest): Boolean;
         function apply_long_neural_completion(
@@ -1722,6 +1781,20 @@ const
     // (nc_long_repair_gate_gbdt), and takes the text at a score of this or more.
     c_long_repair_joint_gain = 1.0;
     c_long_repair_gate_threshold = 0.0;
+    // Where the gate refuses the first pass's candidate the draft stays
+    // first, and the candidate takes the page's second complete sentence at
+    // this score or more, in the place of the long choice's runner-up: a
+    // text the gate nearly took is the sentence more often than the tree's
+    // second. Real runs on held-out sentences (fiction 2k, chat and general
+    // text; first two, the first place does not change) with every weighed
+    // text asked of the gate and a floor of -2: +48 / -38, of which the
+    // pass's candidate at -1 or more +31 / -16, at -2 to -1 +13 / -15, and
+    // another text the gate rated higher +4 / -7; the judging novel (5,998)
+    // +22 / -6, +8 / -9 and +7 / -4. So only the candidate (the text the
+    // gate is fit on), and from -1. Replays of the traces had promised more
+    // of the lower floor (+44 at -2) and were wrong. Section 35 of
+    // tools/MODEL_CONSOLIDATION_EXECUTION.md.
+    c_long_repair_second_floor = -1.0;
     // Beside the correction's own rewrite, the draft with one word replaced by
     // another of the same syllables (two to four characters, the heaviest
     // c_long_repair_swaps_per_key of the key) competes: the correction scores
@@ -5069,6 +5142,7 @@ begin
     m_local_repair_draft := '';
     m_local_repair_original_path := '';
     m_local_repair_validated := Default(TncValidatedRepairPath);
+    m_local_repair_second_validated := Default(TncValidatedRepairPath);
     m_short_phrase_key := '';
     m_short_phrase_debug := '';
     m_split_particle_query := '';
@@ -5539,7 +5613,44 @@ begin
         emergency_budget_ms, m_search_budget_scale_percent);
 end;
 
+procedure TncEngine.begin_dictionary_reads;
+begin
+    Inc(m_dictionary_read_depth);
+    if (m_dictionary_read_depth = 1) and (m_dictionary <> nil) then
+    begin
+        m_dictionary_read_owner := m_dictionary;
+        m_dictionary.begin_read_batch;
+    end;
+end;
+
+procedure TncEngine.end_dictionary_reads;
+begin
+    if m_dictionary_read_depth <= 0 then
+        Exit;
+    Dec(m_dictionary_read_depth);
+    if m_dictionary_read_depth = 0 then
+    begin
+        // A dictionary replaced on the way and kept for its variant ends its
+        // batch too; one freed was closed with it.
+        if (m_dictionary_read_owner <> nil) and ((m_dictionary_read_owner = m_dictionary) or
+            (m_dictionary_read_owner = m_cached_dictionary_simplified) or
+            (m_dictionary_read_owner = m_cached_dictionary_traditional)) then
+            m_dictionary_read_owner.end_read_batch;
+        m_dictionary_read_owner := nil;
+    end;
+end;
+
 procedure TncEngine.debug_set_composition_text(const text: string);
+begin
+    begin_dictionary_reads;
+    try
+        debug_set_composition_text_unbatched(text);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+procedure TncEngine.debug_set_composition_text_unbatched(const text: string);
 begin
     reload_dictionary_if_needed;
     m_quick_input.clear;
@@ -5584,6 +5695,17 @@ begin
 end;
 
 function TncEngine.debug_query_one_key_completion(const query_text: string;
+    const left_context: string): TncOneKeyCompletion;
+begin
+    begin_dictionary_reads;
+    try
+        Result := debug_query_one_key_completion_unbatched(query_text, left_context);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.debug_query_one_key_completion_unbatched(const query_text: string;
     const left_context: string): TncOneKeyCompletion;
 begin
     reload_dictionary_if_needed;
@@ -5951,6 +6073,7 @@ begin
     m_local_repair_draft := '';
     m_local_repair_original_path := '';
     m_local_repair_validated := Default(TncValidatedRepairPath);
+    m_local_repair_second_validated := Default(TncValidatedRepairPath);
     m_short_phrase_key := '';
     if (m_long_local_repair <> nil) and (m_document_context_model <> nil) then
     begin
@@ -7223,6 +7346,7 @@ begin
     m_tab_projection_query := ''; m_tab_projection_document := '';
     m_tab_projection_raw_text := ''; m_tab_projection_raw_path := '';
     m_one_key_completion := Default(TncOneKeyCompletion);
+    m_tab_carry_pending := False;
     m_debug_lexical_one_key_completion := Default(TncOneKeyCompletion);
     SetLength(m_debug_long_one_key_completion_pool, 0);
     m_one_key_completion_query_prefix := '';
@@ -140885,6 +141009,13 @@ begin
         (Length(completions) < 1) or (incumbent < 0) or
         (incumbent > High(completions)) then
         Exit;
+    // An immediate choice with no more characters than the typed syllables
+    // finishes the syllable being typed (这样 at "zheya") and stays: the
+    // rerank was fit on whole syllables, where every entry goes beyond them,
+    // and here it put a word and the next one in its place (这样一段).
+    if (nc_char_lm_code_point_count(Trim(completions[incumbent].text)) <= typed_units) and
+        not nc_long_ablated(la_onekey_syllable_keep) then
+        Exit;
     // The rerank also sees dictionary words outside the bounded pool; the
     // immediate choice above was made without them. All of them first: the
     // tail entries go behind the others before the pool is cut.
@@ -141052,6 +141183,17 @@ end;
 function TncEngine.apply_one_key_rerank(const request: TncOneKeyRerankRequest;
     const chosen: Integer): Boolean;
 begin
+    begin_dictionary_reads;
+    try
+        Result := apply_one_key_rerank_unbatched(request, chosen);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.apply_one_key_rerank_unbatched(const request: TncOneKeyRerankRequest;
+    const chosen: Integer): Boolean;
+begin
     Result := False;
     if (m_one_key_completion.source = okcs_custom_phrase) or
         (not m_has_one_key_rerank_request) or (chosen < 0) or
@@ -141109,6 +141251,12 @@ var
     candidate, saved: TncCandidate;
     validated: TncValidatedRepairPath;
     paging_pool_current: Boolean;
+    // Where the first pass's gate refused its candidate: that text with its
+    // dictionary path and the gate's score of it; the least score it needs
+    // to be the second sentence (c_long_repair_second_floor; long_second of
+    // CASSOTIS_TAB_RULES sets it for a tuning run).
+    refused_validated: TncValidatedRepairPath;
+    refused_gate, second_floor: Double;
     // The draft with one word of two to four characters replaced by another
     // word of the same syllables, heaviest first.
     function homophone_word_swaps(const draft, aligned: string): TArray<string>;
@@ -141186,10 +141334,11 @@ var
         gains, text_gains, scores: TArray<Single>;
         kinds, corrected: string;
         gain, lm_gain, best_sum: Single;
-        joint, best: Double;
+        joint, best, gate: Double;
         features: array[0..c_long_repair_gate_feature_count - 1] of Double;
         draft_evidence, text_evidence: TncWordFrequencyEvidence;
-        i, top, changed, runs: Integer;
+        checked: TncValidatedRepairPath;
+        i, top: Integer;
         function evidence_of(const value: string): TncWordFrequencyEvidence;
         begin
             Result := nc_build_word_frequency_evidence(value,
@@ -141205,6 +141354,42 @@ var
             Result := '';
             for k := 0 to High(evidence) do
                 Result := Result + #9 + FloatToStr(evidence[k], TFormatSettings.Invariant);
+        end;
+        // The gate's score of text index of the pass (its features as the
+        // trainer has them).
+        function gate_of(const index: Integer): Double;
+        var
+            k, differing, stretches: Integer;
+            own_gain: Single;
+        begin
+            own_gain := scores[index] - scores[0];
+            differing := 0;
+            stretches := 0;
+            for k := 1 to Length(draft) do
+                if draft[k] <> texts[index][k] then
+                begin
+                    Inc(differing);
+                    if (k = 1) or (draft[k - 1] = texts[index][k - 1]) then
+                        Inc(stretches);
+                end;
+            text_evidence := evidence_of(texts[index]);
+            features[0] := text_gains[index];
+            features[1] := own_gain;
+            features[2] := Double(text_gains[index]) + Double(own_gain);
+            features[3] := Min(Double(text_gains[index]), Double(own_gain));
+            features[4] := Ord(kinds[index + 1] = 'c');
+            features[5] := Ord(kinds[index + 1] = 's');
+            features[6] := differing;
+            features[7] := stretches;
+            features[8] := Length(draft);
+            features[9] := Length(texts) - 1;
+            for k := 0 to c_long_repair_gate_evidence_count - 1 do
+            begin
+                features[10 + k] := text_evidence[k] - draft_evidence[k];
+                features[10 + c_long_repair_gate_evidence_count + k] := text_evidence[k];
+            end;
+            features[10 + 2 * c_long_repair_gate_evidence_count] := Ord(pass_no = 2);
+            Result := nc_long_repair_gate_score(features);
         end;
     begin
         Result := draft;
@@ -141278,37 +141463,32 @@ var
         end;
         if Length(texts[top]) <> Length(draft) then
             Exit;
-        lm_gain := scores[top] - scores[0];
-        changed := 0;
-        runs := 0;
-        for i := 1 to Length(draft) do
-            if draft[i] <> texts[top][i] then
-            begin
-                Inc(changed);
-                if (i = 1) or (draft[i - 1] = texts[top][i - 1]) then
-                    Inc(runs);
-            end;
         draft_evidence := evidence_of(draft);
-        text_evidence := evidence_of(texts[top]);
-        features[0] := text_gains[top];
-        features[1] := lm_gain;
-        features[2] := Double(text_gains[top]) + Double(lm_gain);
-        features[3] := Min(Double(text_gains[top]), Double(lm_gain));
-        features[4] := Ord(kinds[top + 1] = 'c');
-        features[5] := Ord(kinds[top + 1] = 's');
-        features[6] := changed;
-        features[7] := runs;
-        features[8] := Length(draft);
-        features[9] := Length(texts) - 1;
-        for i := 0 to c_long_repair_gate_evidence_count - 1 do
-        begin
-            features[10 + i] := text_evidence[i] - draft_evidence[i];
-            features[10 + c_long_repair_gate_evidence_count + i] := text_evidence[i];
-        end;
-        features[10 + 2 * c_long_repair_gate_evidence_count] := Ord(pass_no = 2);
-        if (nc_long_repair_gate_score(features) >= c_long_repair_gate_threshold) and
+        gate := gate_of(top);
+        // The pass's candidate and what the gate gave it, taken or not.
+        if Assigned(nc_char_lm_long_trace) then
+            nc_char_lm_long_trace('REPAIR_S'#9 + IntToStr(pass_no) + #9 + draft + #9 +
+                texts[top] + #9 + FloatToStr(gate, TFormatSettings.Invariant) + #9 +
+                kinds[top + 1]);
+        if (gate >= c_long_repair_gate_threshold) and
             not long_puts_particle_mid_text(draft, texts[top], 'REPAIR_KEEP') then
-            Result := texts[top];
+            Result := texts[top]
+        else if (pass_no = 1) and (gate >= second_floor) and
+            (second_floor < c_long_repair_gate_threshold) and
+            not long_puts_particle_mid_text(draft, texts[top], 'SECOND_KEEP') then
+        begin
+            // The draft stays first. The pass's candidate, which the gate
+            // nearly took, is the page's second sentence
+            // (place_refused_second) where it reads the keys with a
+            // dictionary path.
+            checked := build_repair_path(m_dictionary, texts[top], aligned_pinyin);
+            if checked.exact_path and (checked.text = texts[top]) and
+                (checked.segment_path <> '') then
+            begin
+                refused_validated := checked;
+                refused_gate := gate;
+            end;
+        end;
     end;
     // The correction of the draft, or the draft itself. A text the first pass
     // chose goes through one more: a sentence with two wrong words gets the
@@ -141347,6 +141527,54 @@ var
             SetLength(m_candidate_segment_paths, source_index + 1);
         m_candidate_segment_paths[source_index] := m_local_repair_validated.segment_path;
         remember_segment_path_for_candidate(text, '', m_local_repair_validated.segment_path);
+    end;
+    procedure sync_paging_pool; forward;
+    // The text the gate refused takes the place of the page's second
+    // complete sentence, where the long choice's runner-up stood.
+    procedure place_refused_second;
+    var
+        value: string;
+        at, k: Integer;
+        item: TncCandidate;
+        pool_current: Boolean;
+    begin
+        value := m_local_repair_second_validated.text;
+        if (not m_local_repair_second_validated.exact_path) or (value = '') or
+            (m_local_repair_second_validated.segment_path = '') or
+            (value = candidates[0].text) or nc_long_ablated(la_second_slot_choice) then Exit;
+        if (Length(candidates) > 1) and (candidates[1].text = value) and
+            (Trim(candidates[1].comment) = '') then Exit;
+        pool_current := long_visible_candidate_pool_cache_is_current(get_candidate_page_size);
+        at := -1;
+        for k := 0 to High(m_candidates) do
+            if (m_candidates[k].text = value) and (m_candidates[k].comment = '') then
+            begin
+                at := k;
+                Break;
+            end;
+        if at < 0 then
+        begin
+            item := Default(TncCandidate);
+            item.text := value;
+            item.score := candidates[0].score;
+            item.source := cs_rule;
+            item.display_kind := cdk_default;
+            at := Length(m_candidates);
+            SetLength(m_candidates, at + 1);
+            m_candidates[at] := item;
+        end;
+        m_candidate_segment_paths := Copy(m_candidate_segment_paths);
+        if Length(m_candidate_segment_paths) <= at then
+            SetLength(m_candidate_segment_paths, at + 1);
+        m_candidate_segment_paths[at] := m_local_repair_second_validated.segment_path;
+        remember_segment_path_for_candidate(value, '',
+            m_local_repair_second_validated.segment_path);
+        // As for a rewrite: the frozen paging pool takes the insert.
+        if pool_current then
+            m_long_visible_candidate_pool_source_signature := get_candidate_state_signature;
+        promote_char_lm_candidate(candidates, source_indices, m_candidates[at], at,
+            get_candidate_page_size, expected_units, 1);
+        sync_paging_pool;
     end;
     procedure sync_paging_pool;
     var
@@ -141433,6 +141661,12 @@ begin
     else
     begin
         validated := Default(TncValidatedRepairPath);
+        refused_validated := Default(TncValidatedRepairPath);
+        refused_gate := 0.0;
+        // The floor can be set for a tuning run (CASSOTIS_TAB_RULES long_second).
+        second_floor := nc_char_lm_tab_rule('long_second', c_long_repair_second_floor);
+        if nc_long_ablated(la_long_refused_second) then
+            second_floor := c_long_repair_gate_threshold;
         // Model vocabularies use canonical syllables, with explicit boundaries intact.
         repair_query := nc_normalize_umlaut_spelling(m_composition_text);
         try
@@ -141455,8 +141689,24 @@ begin
         m_local_repair_original_path := get_segment_path_for_candidate(candidates[0],
             source_indices[0]);
         m_local_repair_validated := validated;
+        // The first pass's candidate that the gate nearly took takes the
+        // page's second place.
+        m_local_repair_second_validated := Default(TncValidatedRepairPath);
+        if (text = candidates[0].text) and refused_validated.exact_path and
+            (refused_validated.text <> text) and
+            (Length(refused_validated.text) = expected_units) then
+        begin
+            m_local_repair_second_validated := refused_validated;
+            if Assigned(nc_char_lm_long_trace) then
+                nc_char_lm_long_trace('REPAIR_2'#9 + text + #9 + refused_validated.text + #9 +
+                    FloatToStr(refused_gate, TFormatSettings.Invariant));
+        end;
     end;
-    if text = candidates[0].text then Exit;
+    if text = candidates[0].text then
+    begin
+        place_refused_second;
+        Exit;
+    end;
     // If repair selects an existing visible item, swap the records and their
     // source indices together. Otherwise replace only the first visible slot.
     for index := 1 to High(candidates) do
@@ -141577,6 +141827,15 @@ const
     // with the fourth (a larger sum cost 3 ms and more on three syllables for
     // under one first choice in a hundred).
     c_pair_rank_sum = 4;
+    // A cut of three words or more is drafted from each word's heaviest
+    // entry, a two-word cut from the pairs of ranks above. Where a word's
+    // next entry weighs within this of the heaviest (two words a batch
+    // placed one above the other: 以下 1037 above 一下 1036 since
+    // 2026-12-18, when 我修一下 left the drafts), that entry takes part as
+    // the heaviest does, one word at a time: which of two such words leads
+    // its key must not decide whether a phrase of the other is a draft at
+    // all.
+    c_close_entry_weight = 2;
     // Whole phrases the stage puts on the page, and how far behind the first
     // one a further phrase may lie in the two models' judgement (nats). On the
     // development set the further phrases shown without a limit were the
@@ -141719,6 +141978,7 @@ var
     query_logp: TArray<Single>;
     next_indices: TArray<Integer>;
     next_base, slot, saved_reading: Integer;
+    close_position, close_size: Integer;
     boundary_key: string;
     looked_up: TArray<TArray<Boolean>>;
     readings: TArray<TArray<string>>;
@@ -142160,9 +142420,11 @@ var
     end;
 
     // A cut's text from its words' heaviest entries; the first two words
-    // at the given ranks ('' when such an entry does not exist).
+    // at the given ranks ('' when such an entry does not exist), or
+    // the word of next_part at its next entry.
     function cut_text(const parts: TArray<Integer>; out strong_count: Integer;
-        const first_rank: Integer = 0; const second_rank: Integer = 0): string;
+        const first_rank: Integer = 0; const second_rank: Integer = 0;
+        const next_part: Integer = -1): string;
     var
         k, position, rank: Integer;
         word: string;
@@ -142172,7 +142434,8 @@ var
         position := 0;
         for k := 0 to High(parts) do
         begin
-            if k = 0 then rank := first_rank
+            if k = next_part then rank := 1
+            else if k = 0 then rank := first_rank
             else if k = 1 then rank := second_rank
             else rank := 0;
             word := nth_word(position, parts[k], rank);
@@ -142709,6 +142972,37 @@ begin
                             draft := cut_text(cuts[cut_index], strong, other, swap - other);
                             add_draft(draft, strong, cuts[cut_index]);
                         end;
+            end;
+        // A word's next entry that weighs about as much as the heaviest takes
+        // part as the heaviest does, one word at a time: in a cut of three
+        // words or more with the other words' heaviest entries, in a
+        // two-word cut with the other word's last rank as well (the pair
+        // of ranks the sum above leaves out for it).
+        if not nc_long_ablated(la_short_phrase_close_entry) then
+            for index := 0 to High(readings) do
+            begin
+                use_reading(index);
+                for cut_index := 0 to High(cuts) do
+                    if Length(cuts[cut_index]) >= 2 then
+                    begin
+                        close_position := 0;
+                        for other := 0 to High(cuts[cut_index]) do
+                        begin
+                            close_size := cuts[cut_index][other];
+                            if (close_size > 1) and (nth_word(close_position, close_size, 1) <> '') and
+                                (word_weights[close_position][close_size][0] -
+                                word_weights[close_position][close_size][1] <= c_close_entry_weight) then
+                            begin
+                                if Length(cuts[cut_index]) >= 3 then
+                                    draft := cut_text(cuts[cut_index], strong, 0, 0, other)
+                                else
+                                    draft := cut_text(cuts[cut_index], strong, c_pair_rank_sum,
+                                        c_pair_rank_sum, other);
+                                add_draft(draft, strong, cuts[cut_index]);
+                            end;
+                            Inc(close_position, close_size);
+                        end;
+                    end;
             end;
         if Length(drafts) = 0 then
         begin
@@ -158126,6 +158420,16 @@ begin
 end;
 
 function TncEngine.process_key(const key_code: Word; const key_state: TncKeyState): Boolean;
+begin
+    begin_dictionary_reads;
+    try
+        Result := process_key_unbatched(key_code, key_state);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.process_key_unbatched(const key_code: Word; const key_state: TncKeyState): Boolean;
 var
     last_character: Boolean;
     key_char: Char;
@@ -160113,6 +160417,16 @@ begin
 end;
 
 function TncEngine.get_candidates: TncCandidateList;
+begin
+    begin_dictionary_reads;
+    try
+        Result := get_candidates_unbatched;
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.get_candidates_unbatched: TncCandidateList;
 var
     page_size: Integer;
     visible_page_size: Integer;
@@ -191164,12 +191478,32 @@ end;
 // (nc_simplified_to_traditional; the page in cache_visible_candidate_page).
 function TncEngine.get_one_key_completion: TncOneKeyCompletion;
 begin
+    begin_dictionary_reads;
+    try
+        Result := get_one_key_completion_unbatched;
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.get_one_key_completion_unbatched: TncOneKeyCompletion;
+begin
     Result := get_one_key_completion_raw;
     if m_config.dictionary_variant = dv_traditional then
         Result.text := nc_simplified_to_traditional(Result.text);
 end;
 
 function TncEngine.get_candidate_page_snapshot(const page_index: Integer): TncCandidateList;
+begin
+    begin_dictionary_reads;
+    try
+        Result := get_candidate_page_snapshot_unbatched(page_index);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.get_candidate_page_snapshot_unbatched(const page_index: Integer): TncCandidateList;
 var idx: Integer;
 begin
     Result := get_candidate_page_snapshot_raw(page_index);
@@ -191186,6 +191520,16 @@ begin
 end;
 
 function TncEngine.commit_text(out out_text: string): Boolean;
+begin
+    begin_dictionary_reads;
+    try
+        Result := commit_text_unbatched(out_text);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.commit_text_unbatched(out out_text: string): Boolean;
 begin
     Result := commit_text_raw(out_text);
     if m_config.dictionary_variant = dv_traditional then
@@ -191254,11 +191598,22 @@ end;
 function TncEngine.get_long_neural_completion_request(
     out request: TncLongNeuralCompletionRequest): Boolean;
 begin
+    begin_dictionary_reads;
+    try
+        Result := get_long_neural_completion_request_unbatched(request);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.get_long_neural_completion_request_unbatched(
+    out request: TncLongNeuralCompletionRequest): Boolean;
+begin
     request := Default(TncLongNeuralCompletionRequest);
     // Beside a hint from what the user typed before the worker is asked as
     // well: its answer may take that hint further (replaces_memory_hint).
     Result := m_has_long_neural_completion_request and
-        ((m_one_key_completion.text = '') or
+        ((m_one_key_completion.text = '') or m_tab_carry_pending or
         (m_one_key_completion.source in
         [okcs_long_transition, okcs_exact_tail_fallback, okcs_typed_memory]) or
         // Beside a completion of the dictionary's only the questions whose
@@ -191279,6 +191634,18 @@ begin
 end;
 
 function TncEngine.apply_long_neural_completion(
+    const request: TncLongNeuralCompletionRequest;
+    const completion_result: TncLongNeuralCompletionResult): Boolean;
+begin
+    begin_dictionary_reads;
+    try
+        Result := apply_long_neural_completion_unbatched(request, completion_result);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.apply_long_neural_completion_unbatched(
     const request: TncLongNeuralCompletionRequest;
     const completion_result: TncLongNeuralCompletionResult): Boolean;
 const
@@ -191482,8 +191849,41 @@ begin
     if m_has_long_neural_completion_request and (request.partial_letters <> '') and
         (m_long_neural_completion_request.query_prefix = request.query_prefix) then
         m_debug_typed_share := completion_result.typed_share;
+    m_debug_tab_answer := '';
     if completion_result.suffix_text = '' then
         Exit(False);
+    if completion_result.reading then
+    begin
+        // R: on a reading of the worker's own; p the page's, o another.
+        m_debug_tab_answer := 'R';
+        if completion_result.partial then
+            m_debug_tab_answer := m_debug_tab_answer + 'P'
+        else
+            m_debug_tab_answer := m_debug_tab_answer + 'N';
+        if (completion_result.base_text = request.top1_text) or
+            (completion_result.base_text = request.partial_base_text) then
+            m_debug_tab_answer := m_debug_tab_answer + 'p'
+        else
+            m_debug_tab_answer := m_debug_tab_answer + 'o';
+        m_debug_tab_answer := m_debug_tab_answer + ':' +
+            IntToStr(Length(completion_result.suffix_text)) + '+' +
+            IntToStr(Length(completion_result.extension)) + ':' +
+            FloatToStr(completion_result.confidence, TFormatSettings.Invariant);
+        Exit(apply_reading_completion(request, completion_result));
+    end;
+    if completion_result.partial then
+        m_debug_tab_answer := 'P'
+    else if request.sure_next_only then
+        m_debug_tab_answer := 'N'
+    else if completion_result.lm_next then
+        m_debug_tab_answer := 'L'
+    else
+        m_debug_tab_answer := 'W';
+    m_debug_tab_answer := m_debug_tab_answer + IntToStr(completion_result.base_rank) +
+        IntToStr(completion_result.replace_units) + ':' +
+        IntToStr(Length(completion_result.suffix_text)) + '+' +
+        IntToStr(Length(completion_result.extension)) + ':' +
+        FloatToStr(completion_result.confidence, TFormatSettings.Invariant);
     if completion_result.partial then
         Exit(apply_partial_syllable_completion(request, completion_result));
     Result := False;
@@ -191782,6 +192182,251 @@ end;
 // staying, it had held off right completions (build h5 of round 3, six keys
 // of its crowding audit; a reviewer found it in the code).
 procedure TncEngine.refresh_partial_syllable_completion;
+begin
+    refresh_partial_syllable_request;
+    attach_tab_readings;
+end;
+
+// The worker reads the typed syllables itself as well: a composition that
+// runs across words has a first candidate that often reads its last
+// characters otherwise than the sentence does (a particle and the first
+// syllable of the next word taken for a word of two syllables, a name the
+// text before the input holds taken for a dictionary word), and a hint that
+// goes on from a wrong reading is wrong whatever follows. The request takes
+// the dictionary's characters of each complete syllable; the worker keeps
+// the readings the model rates highest after the text before the input and
+// weighs them with the page's (nc_local_completion_host), for inputs of
+// c_char_lm_reading_syllables complete syllables at most; ablation
+// tab_own_reading.
+procedure TncEngine.attach_tab_readings;
+var
+    syllables, chars, readings, own: TArray<string>;
+    all: TArray<TArray<string>>;
+    limit, idx, at: Integer;
+
+    // The page's reading of the first count syllables is the user's: an
+    // entry of their own, or their last choice for those keys.
+    function taught(const text: string; const count: Integer): Boolean;
+    var
+        keys: string;
+        at: Integer;
+    begin
+        Result := False;
+        if (text = '') or (Length(text) <> count) or (count <= 0) or (count > Length(syllables)) then
+            Exit;
+        keys := '';
+        for at := 0 to count - 1 do
+            keys := keys + syllables[at];
+        Result := m_dictionary.is_user_entry(keys, text) or
+            (get_cached_query_latest_choice_text(keys) = text);
+    end;
+begin
+    limit := nc_char_lm_reading_syllables;
+    if (limit <= 0) or (m_dictionary = nil) or (not m_has_long_neural_completion_request) or
+        (Length(m_long_neural_completion_request.reading_chars) > 0) then
+        Exit;
+    syllables := m_long_neural_completion_request.query_syllables.Split([''''],
+        TStringSplitOptions.ExcludeEmpty);
+    if (Length(syllables) = 0) or (Length(syllables) > limit) then
+        Exit;
+    for idx := 0 to High(syllables) do
+        syllables[idx] := normalize_pinyin_text(syllables[idx]);
+    // What the user taught is read as the page has it: the worker reads the
+    // syllables itself only where the dictionary and the models alone made
+    // the page's reading.
+    if taught(m_long_neural_completion_request.top1_text, Length(syllables)) or
+        taught(m_long_neural_completion_request.partial_base_text, Length(syllables)) or
+        taught(m_long_neural_completion_request.partial_base_text, Length(syllables) - 1) then
+        Exit;
+    SetLength(all, Length(syllables));
+    for idx := 0 to High(syllables) do
+    begin
+        if not m_dictionary.lookup_syllable_prefix_chars(syllables[idx],
+            c_char_lm_partial_max_chars, chars, readings) then
+            Exit;
+        own := nil;
+        for at := 0 to High(chars) do
+            if (at < Length(readings)) and (readings[at] = syllables[idx]) then
+                own := own + [chars[at]];
+        if Length(own) = 0 then
+            Exit;
+        all[idx] := own;
+    end;
+    m_long_neural_completion_request.reading_syllables := syllables;
+    m_long_neural_completion_request.reading_chars := all;
+end;
+
+// The worker's answer on a reading of its own choice
+// (completion_result.base_text): the page's reading has the page's path, any
+// other reading the path the dictionary gives its characters under the typed
+// syllables (build_repair_path), and none without one. The character that
+// follows is read as in the other answers.
+function TncEngine.apply_reading_completion(
+    const request: TncLongNeuralCompletionRequest;
+    const completion_result: TncLongNeuralCompletionResult): Boolean;
+const
+    c_min_saved_letters = 2;
+var
+    base, base_path, anchor_path, base_query, aligned: string;
+    character, syllable, suffix_text, continuation, path: string;
+    validated: TncValidatedRepairPath;
+    typed: TArray<string>;
+    covered, idx: Integer;
+    lexical: Boolean;
+begin
+    Result := False;
+    if (m_dictionary = nil) or (not completion_result.reading) or
+        (not m_has_long_neural_completion_request) or
+        (m_long_neural_completion_request.query_prefix <> request.query_prefix) or
+        (m_long_neural_completion_request.partial_letters <> request.partial_letters) or
+        (m_long_neural_completion_request.partial_base_text <> request.partial_base_text) or
+        (m_long_neural_completion_request.top1_text <> request.top1_text) or
+        (m_long_neural_completion_request.context_text <> request.context_text) then
+        Exit;
+    // The other hints' lanes, as for the answers on the page's reading: a
+    // completion of the dictionary's gives way only to a syllable's character
+    // or a short input's next character (dictionary_hint_gives_way below).
+    lexical := m_one_key_completion.source in [okcs_base_exact, okcs_transition];
+    if (m_one_key_completion.text <> '') and (not m_tab_carry_pending) and
+        (not (m_one_key_completion.source in
+        [okcs_long_transition, okcs_exact_tail_fallback, okcs_typed_memory])) and
+        (not (lexical and (completion_result.partial or request.sure_next_only))) then
+        Exit;
+    base := completion_result.base_text;
+    typed := request.reading_syllables;
+    covered := Length(base);
+    // The reading covers the complete syllables, or all but the last where
+    // that one's letters go on as a longer syllable.
+    if (covered > Length(typed)) or (covered < Length(typed) - 1) or
+        ((covered = Length(typed) - 1) and
+        not (completion_result.partial and request.partial_is_syllable)) or
+        ((covered = Length(typed)) and completion_result.partial and
+        request.partial_is_syllable) then
+        Exit;
+    if m_long_neural_completion_prefix_locked and (base <> request.top1_text) then
+        Exit;
+    base_query := '';
+    aligned := '';
+    for idx := 0 to covered - 1 do
+    begin
+        base_query := base_query + typed[idx];
+        if aligned <> '' then
+            aligned := aligned + #3;
+        aligned := aligned + typed[idx];
+    end;
+    base_path := '';
+    anchor_path := '';
+    if base <> '' then
+    begin
+        if (base = request.partial_base_text) and (request.partial_base_path <> '') then
+        begin
+            base_path := request.partial_base_path;
+            anchor_path := request.partial_base_anchor_path;
+        end
+        else if (base = request.top1_text) and (request.top1_path <> '') then
+        begin
+            base_path := request.top1_path;
+            anchor_path := request.top1_anchor_path;
+        end
+        else
+        begin
+            validated := build_repair_path(m_dictionary, base, aligned);
+            if (not validated.exact_path) or (validated.segment_path = '') then
+                Exit;
+            base_path := validated.segment_path;
+        end;
+        if anchor_path = '' then
+            anchor_path := base_path;
+    end;
+    suffix_text := '';
+    continuation := '';
+    path := '';
+    if completion_result.partial then
+    begin
+        // The character of the syllable being typed, and what follows it,
+        // read together where the dictionary has them as words.
+        character := completion_result.suffix_text;
+        syllable := normalize_pinyin_text(completion_result.suffix_pinyin_path);
+        if (Length(character) <> 1) or (not syllable.StartsWith(request.partial_letters)) or
+            (base_query + request.partial_letters <> request.query_prefix) or
+            (not m_dictionary.single_char_matches_pinyin(syllable, character)) then
+            Exit;
+        read_tab_extension(character + completion_result.extension,
+            c_char_lm_tab_extend_max_chars + 1, suffix_text, continuation, path);
+        if (not suffix_text.StartsWith(character)) or
+            (not continuation.StartsWith(syllable)) then
+        begin
+            suffix_text := character;
+            continuation := syllable;
+            path := #3 + character;
+            read_tab_extension(completion_result.extension, c_char_lm_tab_extend_max_chars,
+                suffix_text, continuation, path);
+        end;
+        if Length(continuation) - Length(request.partial_letters) < c_min_saved_letters then
+            Exit;
+    end
+    else
+    begin
+        // The next character after the reading of every typed syllable.
+        if (base_query <> request.query_prefix) or (Length(completion_result.suffix_text) <> 1) then
+            Exit;
+        read_tab_extension(completion_result.suffix_text + completion_result.extension,
+            c_char_lm_tab_extend_max_chars + 1, suffix_text, continuation, path);
+        if not suffix_text.StartsWith(completion_result.suffix_text) then
+        begin
+            suffix_text := '';
+            continuation := '';
+            path := '';
+            read_tab_extension(completion_result.suffix_text, 1, suffix_text, continuation, path);
+            if suffix_text <> completion_result.suffix_text then
+                Exit;
+            read_tab_extension(completion_result.extension, c_char_lm_tab_extend_max_chars,
+                suffix_text, continuation, path);
+        end;
+        if Length(continuation) < c_min_saved_letters then
+            Exit;
+        // A continuation keeps the reading of the characters typed
+        // (text_rereads_typed_syllables), as in the other answers.
+        if m_dictionary.text_rereads_typed_syllables(base + suffix_text, typed) then
+            Exit;
+    end;
+    // read_tab_extension begins each word with a separator.
+    if path.StartsWith(#3) then
+        Delete(path, 1, 1);
+    if SameText(m_one_key_completion.text, base + suffix_text) and
+        SameText(m_one_key_completion.full_pinyin, base_query + continuation) then
+        Exit;
+    // The hint carried from the key before gives way to the answer it
+    // waited for; other hints as in the other answers.
+    if (not replaces_memory_hint(base + suffix_text)) or
+        ((not m_tab_carry_pending) and
+        (not dictionary_hint_gives_way(base + suffix_text, Length(base),
+        completion_result.confidence, request.context_text))) then
+        Exit;
+    m_tab_carry_pending := False;
+    m_one_key_completion := Default(TncOneKeyCompletion);
+    m_one_key_completion.anchor_text := base;
+    m_one_key_completion.suffix_text := suffix_text;
+    m_one_key_completion.anchor_path := anchor_path;
+    m_one_key_completion.text := base + suffix_text;
+    m_one_key_completion.full_pinyin := base_query + continuation;
+    m_one_key_completion.path_text := base_path;
+    if m_one_key_completion.path_text <> '' then
+        m_one_key_completion.path_text := m_one_key_completion.path_text + #3;
+    m_one_key_completion.path_text := m_one_key_completion.path_text + path;
+    m_one_key_completion.weight := Round(completion_result.confidence * 1000.0);
+    m_one_key_completion.prefix_anchored := True;
+    if completion_result.partial then
+        m_one_key_completion.source := okcs_syllable_completion
+    else
+        m_one_key_completion.source := okcs_long_neural;
+    m_one_key_completion_query_prefix := request.query_prefix;
+    m_one_key_completion_score := m_one_key_completion.weight;
+    m_has_long_neural_completion_request := False;
+    Result := True;
+end;
+
+procedure TncEngine.refresh_partial_syllable_request;
 const
     c_base_limit = 4;
     // A hint has to save two letters at least.
@@ -191835,6 +192480,7 @@ begin
         Exit;
     m_partial_completion_key := key;
     m_debug_typed_share := -1.0;
+    m_debug_tab_answer := '';
     syllables := get_effective_compact_pinyin_syllables(m_composition_text, False);
     count := Length(syllables);
     if count = 0 then
@@ -191942,7 +192588,12 @@ begin
             kept := (m_tab_carry.text <> '') and
                 m_tab_carry.full_pinyin.StartsWith(compact_query, True) and
                 (Length(m_tab_carry.full_pinyin) >= Length(compact_query) + c_min_saved_letters);
-            if kept and whole_read then
+            // (Where the worker reads the syllables itself the hint may go on
+            // from another reading than the page's, and the worker is asked
+            // beside it below.)
+            if kept and (count <= nc_char_lm_reading_syllables) then
+                kept := Length(m_tab_carry.text) >= count
+            else if kept and whole_read then
                 kept := (Length(m_tab_carry.text) >= count) and
                     (Copy(m_tab_carry.text, 1, count - 1) = Copy(whole.text, 1, count - 1))
             else if kept and (count > 1) then
@@ -191963,11 +192614,24 @@ begin
                 m_one_key_completion := m_tab_carry;
                 m_one_key_completion_query_prefix := compact_query;
                 m_one_key_completion_score := m_tab_carry.weight;
-                m_long_neural_completion_request := Default(TncLongNeuralCompletionRequest);
-                m_has_long_neural_completion_request := False;
-                m_long_neural_completion_prefix_locked := False;
                 m_exact_tail_completion_checked := True;
-                Exit;
+                // Where the worker reads the syllables itself
+                // (attach_tab_readings) and the typed reading can answer,
+                // the hint stays while the worker weighs the two: the letters
+                // may have ended the syllable, and the answer on its own
+                // reading takes the hint's place (apply_reading_completion).
+                // Else it stays unasked, as before.
+                if not ((count <= nc_char_lm_reading_syllables) and (whole_read or
+                    (m_has_long_neural_completion_request and
+                    (m_long_neural_completion_request.query_prefix = compact_query) and
+                    (m_long_neural_completion_request.top1_text <> '')))) then
+                begin
+                    m_long_neural_completion_request := Default(TncLongNeuralCompletionRequest);
+                    m_has_long_neural_completion_request := False;
+                    m_long_neural_completion_prefix_locked := False;
+                    Exit;
+                end;
+                m_tab_carry_pending := True;
             end;
             // The request also asks which syllable the model takes the
             // letters for, after the reading of the syllables before them.
@@ -192075,13 +192739,17 @@ begin
     m_exact_tail_completion_checked := True;
 
     // The keys type on along the hint of the key before: it stays.
-    // It begins with the reading these letters follow, and it takes a
-    // completion of the dictionary's place only as an answer would
-    // (carry_holds); else the worker is asked.
+    // It begins with the reading these letters follow (the page's, or where
+    // the worker reads the syllables itself any reading of them: inside a
+    // syllable neither changes, and asked again the worker would answer the
+    // same), and it takes a completion of the dictionary's place only as an
+    // answer would (carry_holds); else the worker is asked.
     if (not remembered) and (m_tab_carry.text <> '') and
         m_tab_carry.full_pinyin.StartsWith(compact_query, True) and
         (Length(m_tab_carry.full_pinyin) >= Length(compact_query) + c_min_saved_letters) and
-        ((base_query = '') or ((other >= 0) and m_tab_carry.text.StartsWith(base.text))) and
+        ((base_query = '') or ((other >= 0) and (m_tab_carry.text.StartsWith(base.text) or
+        ((complete <= nc_char_lm_reading_syllables) and
+        (Length(m_tab_carry.text) > complete))))) and
         carry_holds(Length(base.text)) then
     begin
         m_one_key_completion := m_tab_carry;
@@ -192277,6 +192945,16 @@ begin
 end;
 
 function TncEngine.activate_candidate_page(const page_index, selected_index: Integer): Boolean;
+begin
+    begin_dictionary_reads;
+    try
+        Result := activate_candidate_page_unbatched(page_index, selected_index);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
+function TncEngine.activate_candidate_page_unbatched(const page_index, selected_index: Integer): Boolean;
 var page: TncCandidateList; sources: TArray<Integer>; page_size: Integer;
 begin
     Result := False;

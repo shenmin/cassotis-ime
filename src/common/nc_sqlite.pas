@@ -4,6 +4,7 @@ interface
 
 uses
     System.SysUtils,
+    System.Generics.Collections,
     Winapi.Windows;
 
 type
@@ -70,7 +71,14 @@ type
         m_db: Psqlite3;
         m_db_path: string;
         m_opened: Boolean;
+        // statement_cache: the statements their callers finalized, kept for
+        // the next prepare of the same text (one a text), and the text of
+        // each statement handed out.
+        m_statement_cache: Boolean;
+        m_idle_statements: TDictionary<string, Psqlite3_stmt>;
+        m_statement_texts: TDictionary<Psqlite3_stmt, string>;
         function ensure_opened: Boolean;
+        procedure release_idle_statements;
     public
         constructor create(const db_path: string);
         destructor Destroy; override;
@@ -92,6 +100,14 @@ type
             out checkpointed_frames: Integer; out error_message: string): Boolean;
         property db_path: string read m_db_path;
         property opened: Boolean read m_opened;
+        { Preparing a statement parses and plans its text, tens of
+          microseconds each time, more than most of the dictionary's lookups
+          take to run. With the cache a statement its caller finalizes is
+          reset, unbound and kept, and the next prepare of the same text gets
+          it back: the callers stay as they are. A reset statement holds no
+          lock and no transaction; one prepared again while its twin is in
+          use is a statement of its own. close ends them all. }
+        property statement_cache: Boolean read m_statement_cache write m_statement_cache;
     end;
 
 const
@@ -436,14 +452,30 @@ begin
     m_db_path := db_path;
     m_db := nil;
     m_opened := False;
+    m_statement_cache := False;
+    m_idle_statements := TDictionary<string, Psqlite3_stmt>.Create;
+    m_statement_texts := TDictionary<Psqlite3_stmt, string>.Create;
     m_lib := TncSqliteLib.create;
 end;
 
 destructor TncSqliteConnection.Destroy;
 begin
     close;
+    m_idle_statements.Free;
+    m_statement_texts.Free;
     m_lib.Free;
     inherited Destroy;
+end;
+
+procedure TncSqliteConnection.release_idle_statements;
+var
+    stmt: Psqlite3_stmt;
+begin
+    if m_opened and (m_db <> nil) then
+        for stmt in m_idle_statements.Values do
+            m_lib.finalize(stmt);
+    m_idle_statements.Clear;
+    m_statement_texts.Clear;
 end;
 
 function TncSqliteConnection.ensure_opened: Boolean;
@@ -511,6 +543,7 @@ end;
 
 procedure TncSqliteConnection.close;
 begin
+    release_idle_statements;
     if m_opened and (m_db <> nil) then
     begin
         m_lib.close(m_db);
@@ -531,8 +564,18 @@ begin
         Exit;
     end;
 
+    if m_statement_cache and m_idle_statements.TryGetValue(sql, stmt) then
+    begin
+        m_idle_statements.Remove(sql);
+        m_statement_texts.AddOrSetValue(stmt, sql);
+        Result := True;
+        Exit;
+    end;
+
     rc := m_lib.prepare(m_db, sql, stmt);
     Result := rc = SQLITE_OK;
+    if Result and m_statement_cache and (stmt <> nil) then
+        m_statement_texts.AddOrSetValue(stmt, sql);
 end;
 
 function TncSqliteConnection.step(const stmt: Psqlite3_stmt): Integer;
@@ -547,13 +590,38 @@ begin
 end;
 
 function TncSqliteConnection.finalize(const stmt: Psqlite3_stmt): Boolean;
+const
+    // Idle statements kept; one more makes another give way.
+    c_idle_statement_limit = 256;
 var
     rc: Integer;
+    sql: string;
+    idle: TPair<string, Psqlite3_stmt>;
 begin
     if not m_opened then
     begin
         Result := False;
         Exit;
+    end;
+
+    if (stmt <> nil) and m_statement_texts.TryGetValue(stmt, sql) then
+    begin
+        m_statement_texts.Remove(stmt);
+        if m_statement_cache and (not m_idle_statements.ContainsKey(sql)) then
+        begin
+            if m_idle_statements.Count >= c_idle_statement_limit then
+                for idle in m_idle_statements do
+                begin
+                    m_lib.finalize(idle.Value);
+                    m_idle_statements.Remove(idle.Key);
+                    Break;
+                end;
+            m_lib.reset(stmt);
+            m_lib.clear_bindings(stmt);
+            m_idle_statements.Add(sql, stmt);
+            Result := True;
+            Exit;
+        end;
     end;
 
     rc := m_lib.finalize(stmt);

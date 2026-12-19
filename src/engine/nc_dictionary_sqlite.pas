@@ -66,6 +66,10 @@ type
         m_query_path_penalty_prune_countdown: Integer;
         m_context_query_choice_prune_countdown: Integer;
         m_write_batch_depth: Integer;
+        // begin_read_batch: the depth, and whether the base connection holds
+        // the read transaction it began.
+        m_read_batch_depth: Integer;
+        m_read_batch_open: Boolean;
         m_base_connection: TncSqliteConnection;
         m_user_connection: TncSqliteConnection;
         m_user_script_enabled: Boolean;
@@ -437,6 +441,8 @@ type
         procedure begin_learning_batch; override;
         procedure commit_learning_batch; override;
         procedure rollback_learning_batch; override;
+        procedure begin_read_batch; override;
+        procedure end_read_batch; override;
         procedure set_debug_mode(const enabled: Boolean); override;
         procedure set_fuzzy_pinyin_config(const enabled: Boolean;
             const rules: TncFuzzyPinyinRules); override;
@@ -2698,6 +2704,8 @@ begin
     m_query_path_penalty_prune_countdown := 64;
     m_context_query_choice_prune_countdown := 64;
     m_write_batch_depth := 0;
+    m_read_batch_depth := 0;
+    m_read_batch_open := False;
     m_stmt_context_bonus := nil;
     m_stmt_context_trigram_bonus := nil;
     m_stmt_base_query_path_bonus := nil;
@@ -6807,6 +6815,34 @@ begin
         end;
     end;
     Inc(m_write_batch_depth);
+end;
+
+// A read batch of the base dictionary (a keystroke's lookups): one read
+// transaction instead of a lock and an unlock of the file for every statement.
+// Only a base opened read-only takes part, and only one opened already (the
+// first lookup that opens it runs as before). The data is the same, so every
+// lookup gives what it gave; another process writing the file waits until the
+// batch ends, as it waited for each statement.
+procedure TncSqliteDictionary.begin_read_batch;
+begin
+    Inc(m_read_batch_depth);
+    if (m_read_batch_depth = 1) and (not m_read_batch_open) and m_base_ready and
+        m_base_connection_read_only and (m_base_connection <> nil) and
+        m_base_connection.opened then
+        m_read_batch_open := m_base_connection.exec('BEGIN;');
+end;
+
+procedure TncSqliteDictionary.end_read_batch;
+begin
+    if m_read_batch_depth <= 0 then
+        Exit;
+    Dec(m_read_batch_depth);
+    if (m_read_batch_depth = 0) and m_read_batch_open then
+    begin
+        m_read_batch_open := False;
+        if (m_base_connection <> nil) and m_base_connection.opened then
+            m_base_connection.exec('COMMIT;');
+    end;
 end;
 
 procedure TncSqliteDictionary.commit_learning_batch;
@@ -11383,6 +11419,9 @@ begin
         if m_base_connection = nil then
         begin
             m_base_connection := TncSqliteConnection.create(m_base_db_path);
+            // Most lookups prepare their statement at every call: the
+            // connection keeps the statements instead (nc_sqlite).
+            m_base_connection.statement_cache := True;
         end;
 
         m_base_ready := m_base_connection.open(SQLITE_OPEN_READONLY);
@@ -11448,6 +11487,7 @@ begin
             if m_user_connection = nil then
             begin
                 m_user_connection := TncSqliteConnection.create(m_user_db_path);
+                m_user_connection.statement_cache := True;
             end;
 
             m_user_ready := m_user_connection.open(
@@ -11698,6 +11738,8 @@ begin
             m_stmt_char_reverse_lm_entries_400 := nil;
         end;
     end;
+    // Closing ends the read transaction of a read batch as well.
+    m_read_batch_open := False;
     if m_base_connection <> nil then
     begin
         m_base_connection.close;

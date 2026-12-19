@@ -115,6 +115,12 @@ type
         procedure begin_learning_batch; virtual;
         procedure commit_learning_batch; virtual;
         procedure rollback_learning_batch; virtual;
+        { The lookups between begin_read_batch and end_read_batch read the base
+          dictionary in one read transaction (nested calls count): an
+          autocommit statement locks and unlocks the file every time, about ten
+          microseconds of system calls a query. }
+        procedure begin_read_batch; virtual;
+        procedure end_read_batch; virtual;
         procedure set_debug_mode(const enabled: Boolean); virtual;
         procedure set_fuzzy_pinyin_config(const enabled: Boolean;
             const rules: TncFuzzyPinyinRules); virtual;
@@ -536,6 +542,14 @@ begin
 end;
 
 procedure TncDictionaryProvider.begin_learning_batch;
+begin
+end;
+
+procedure TncDictionaryProvider.begin_read_batch;
+begin
+end;
+
+procedure TncDictionaryProvider.end_read_batch;
 begin
 end;
 

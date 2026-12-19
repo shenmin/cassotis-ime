@@ -47,6 +47,20 @@ type
             out logp: TArray<Single>; out query_logp: TArray<Single>): Integer;
     end;
 
+    { Optional: texts scored without a context and after one in a single run
+      (a graph run costs about 4.7 ms however small: Language Model Calls).
+      cached_plain_scores answers the context-free scores only where every
+      text is already known without the model; score_texts_plain_and_context
+      scores both views of every text or none (False: make the two calls).
+      The scores are those score_texts gives for each view. }
+    IncCharLmPlainAndContext = interface
+        ['{4CD2E16D-8794-4807-85ED-152437A660C0}']
+        function cached_plain_scores(const texts: TArray<string>;
+            out logp: TArray<Single>): Boolean;
+        function score_texts_plain_and_context(const context: string;
+            const texts: TArray<string>; out plain_logp, context_logp: TArray<Single>): Boolean;
+    end;
+
     { Optional: the greedy continuation of text after context, at most
       max_chars Han characters (one per element of chars), each with its
       log-probability under the full distribution. Returns how many characters
@@ -235,6 +249,45 @@ const
       an LM next character), with 378 and 380 hints right more. }
     c_char_lm_partial_min_probability = 0.05;
     c_char_lm_partial_extend_probability = 0.4;
+    { Since 2026-12-18 what follows such a character is taken by the letters
+      the hint saves (nc_char_lm_extend_continuation with saved_letters; the
+      letters of a character's syllable from nc_char_syllable_letters.inc).
+      A hint is taken when it saves two keys beyond the key that takes it.
+      While it saves fewer it has nothing to lose, and the next character is
+      added at c_char_lm_tab_extend_low_probability; from there on a wrong
+      character more loses the keys the hint saves (net) where a right one
+      saves about two more than taking the hint and going on would, so it
+      needs net / (net + c_char_lm_tab_extend_cost). The one probability for
+      every character (0.4) had cut hints that were worth nothing yet (的
+      saves one key, and what follows it rarely reaches 0.4) and made hints
+      already worth taking into longer ones that were wrong as a whole. Tab
+      typing on the tuning subsets (300 held-out sentences with their text,
+      750 official short words after their clause; keys saved, hints right):
+      as before 2231 / 15.32% and 3370 / 25.62%; the low probability 0.4,
+      0.25 and 0.15 at a cost of 2: 2295 / 16.35% and 3375 / 26.52%, 2359 /
+      15.24% and 3451 / 24.86%, 2409 / 13.51% and 3481 / 23.38%; a cost of
+      1.5 and of 3 at 0.25: 2362 / 15.54% and 3450 / 25.23%, 2347 / 14.73%
+      and 3471 / 24.44%. Section 35 of tools/MODEL_CONSOLIDATION_EXECUTION.md.
+      Ablation tab_extend_by_gain. }
+    c_char_lm_tab_extend_low_probability = 0.25;
+    c_char_lm_tab_extend_cost = 1.5;
+    { The Tab worker's own reading of the typed syllables
+      (nc_char_lm_extend_readings; nc_local_completion_host): the syllables
+      it reads at most, the readings it keeps a syllable, and how much more
+      the page's first reading weighs than the model's probability gives it
+      (exp of the prior). Three syllables: below the four from which the
+      long continuation's tree answers. Read up to six, typing gained little
+      more (the tuning sentences 2425 -> 2439 keys saved, hints right 17.03%
+      -> 16.86%), and a hint asked once behind four to six syllables with
+      nothing before the sentence, as the cut benchmark asks, lost: 2,000
+      held-out sentences 451 -> 394 hits and 1069 -> 1022 saved keys, where
+      the worker's reading without a context is no better than the decoded
+      page (a right typed part made wrong 33 times, a wrong one right 14)
+      and the tree's continuation of a right one is. Ablation
+      tab_own_reading. }
+    c_char_lm_reading_syllables = 3;
+    c_char_lm_reading_width = 3;
+    c_char_lm_reading_prior = 1.0;
     { Where the typed letters are a syllable themselves (ya, which yang
       begins), the character of a longer syllable needs this share, with
       text before the input or without: the decoded text of the typed
@@ -396,7 +449,8 @@ function nc_char_lm_choose_continuation(const model: IncCharLm; const context: s
   the first character below min_probability ('' when the model cannot
   continue). }
 function nc_char_lm_extend_continuation(const model: IncCharLm; const context,
-    text: string; const min_probability: Double): string;
+    text: string; const min_probability: Double;
+    const saved_letters: Integer = -1): string;
 
 { A syllable still being typed after base (the reading of the syllables
   before it; '' at the start of the input, which then needs a context): among
@@ -419,6 +473,32 @@ function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: 
 function nc_char_lm_next_char(const model: IncCharLm; const context, text: string;
     out next_char: string; out probability: Double): Boolean;
 
+type
+    { A reading of typed syllables and log P(reading | context). }
+    TncCharLmReading = record
+        text: string;
+        logp: Double;
+    end;
+
+{ One syllable more of the typed syllables read by the model after context:
+  each of the readings so far (previous; nothing for the first syllable)
+  followed by each of the syllable's characters (chars, the dictionary's),
+  the width most probable kept, best first. The characters' probabilities
+  come from the rows after the readings (IncCharLmQuery), which the handle
+  keeps, so a step runs only what it has not scored. False when the model
+  cannot be asked or reads none of the characters. }
+function nc_char_lm_extend_readings(const model: IncCharLm; const context: string;
+    const previous: TArray<TncCharLmReading>; const chars: TArray<string>;
+    const width: Integer; out readings: TArray<TncCharLmReading>): Boolean;
+
+{ log P of each of chars as the next character after each of texts (a text
+  '' stands for the end of the context, which then has to hold a character),
+  and log P(text | context) of each text; c_char_lm_no_logp where the model
+  has no answer. False when the model cannot be asked. }
+function nc_char_lm_query_after(const model: IncCharLm; const context: string;
+    const texts, chars: TArray<string>; out text_logp: TArray<Double>;
+    out char_logp: TArray<TArray<Double>>): Boolean;
+
 { Development only: the thresholds of the Tab area's hints, read once from
   CASSOTIS_TAB_PARTIAL (minimum share, extension probability, minimum share
   where the letters are a syllable, the minimum share without text before
@@ -439,6 +519,18 @@ function nc_char_lm_dictionary_yield_probability: Double;
 function nc_char_lm_dictionary_plain_yield_probability: Double;
 function nc_char_lm_tab_extend_lm_next_probability: Double;
 function nc_char_lm_tab_extend_word_probability: Double;
+{ Development only: values of the Tab area's and the long repair's rules for
+  a tuning run, read once from CASSOTIS_TAB_RULES as name=value pairs
+  separated by commas (ext_low, ext_cost, ext_syllable, read, read_prior,
+  read_longer, long_second); without the variable every rule has its
+  constant. }
+function nc_char_lm_tab_rule(const name: string; const default_value: Double): Double;
+{ The syllables of an input the Tab worker reads itself (0: none). }
+function nc_char_lm_reading_syllables: Integer;
+{ The letters a typist types for text: the letters of each character's
+  syllable by its heaviest reading (nc_char_syllable_letters.inc), three for
+  a character the table lacks. }
+function nc_char_lm_syllable_letters(const text: string): Integer;
 
 { Chooses the one-key completion with a gradient-boosted ranker
   (nc_one_key_completion_gbdt) that reads each entry by itself: log P(text |
@@ -983,6 +1075,80 @@ begin
             c_char_lm_dictionary_plain_yield_probability, TFormatSettings.Invariant);
 end;
 
+{$I nc_char_syllable_letters.inc}
+
+function nc_char_lm_syllable_letters(const text: string): Integer;
+const
+    c_unknown_letters = 3;
+var
+    idx, first, last, middle, code: Integer;
+    found: Boolean;
+begin
+    Result := 0;
+    for idx := 1 to Length(text) do
+    begin
+        code := Ord(text[idx]);
+        // The second half of a pair counts with the first.
+        if (code >= $DC00) and (code <= $DFFF) then
+            Continue;
+        first := 0;
+        last := High(c_char_syllable_codes);
+        found := False;
+        while first <= last do
+        begin
+            middle := (first + last) shr 1;
+            if c_char_syllable_codes[middle] = code then
+            begin
+                Inc(Result, c_char_syllable_letters[middle]);
+                found := True;
+                Break;
+            end;
+            if c_char_syllable_codes[middle] < code then
+                first := middle + 1
+            else
+                last := middle - 1;
+        end;
+        if not found then
+            Inc(Result, c_unknown_letters);
+    end;
+end;
+
+var
+    g_tab_rules_read: Boolean;
+    g_tab_rule_names: TArray<string>;
+    g_tab_rule_values: TArray<Double>;
+
+function nc_char_lm_tab_rule(const name: string; const default_value: Double): Double;
+var
+    part: string;
+    at, idx: Integer;
+begin
+    if not g_tab_rules_read then
+    begin
+        g_tab_rules_read := True;
+        for part in GetEnvironmentVariable('CASSOTIS_TAB_RULES').Split([',']) do
+        begin
+            at := Pos('=', part);
+            if at < 2 then
+                Continue;
+            g_tab_rule_names := g_tab_rule_names + [LowerCase(Trim(Copy(part, 1, at - 1)))];
+            g_tab_rule_values := g_tab_rule_values + [StrToFloatDef(Trim(Copy(part, at + 1,
+                MaxInt)), 0.0, TFormatSettings.Invariant)];
+        end;
+    end;
+    Result := default_value;
+    for idx := 0 to High(g_tab_rule_names) do
+        if g_tab_rule_names[idx] = name then
+            Exit(g_tab_rule_values[idx]);
+end;
+
+function nc_char_lm_reading_syllables: Integer;
+begin
+    if nc_long_ablated(la_tab_own_reading) then
+        Exit(0);
+    Result := Round(nc_char_lm_tab_rule('read', c_char_lm_reading_syllables));
+end;
+
 function nc_char_lm_tab_extend_lm_next_probability: Double;
 begin
     read_partial_thresholds;
@@ -1160,8 +1326,158 @@ begin
     Result := True;
 end;
 
+function nc_char_lm_query_after(const model: IncCharLm; const context: string;
+    const texts, chars: TArray<string>; out text_logp: TArray<Double>;
+    out char_logp: TArray<TArray<Double>>): Boolean;
+var
+    query_model: IncCharLmQuery;
+    head, tail: string;
+    asked, query_chars, scored_texts: TArray<string>;
+    next_texts: TArray<Integer>;
+    logp, query_logp: TArray<Single>;
+    first, size, idx, at, tail_length, budget: Integer;
+    from_context: Boolean;
+begin
+    Result := False;
+    SetLength(text_logp, Length(texts));
+    SetLength(char_logp, Length(texts));
+    if (model = nil) or (not model.char_lm_ready) or (Length(texts) = 0) or (Length(chars) = 0) or
+        (not Supports(model, IncCharLmQuery, query_model)) then
+        Exit;
+    for idx := 0 to High(texts) do
+        SetLength(char_logp[idx], Length(chars));
+    // Without a text the characters follow the context's last character.
+    from_context := (Length(texts) = 1) and (texts[0] = '');
+    head := context;
+    scored_texts := texts;
+    if from_context then
+    begin
+        if head = '' then
+            Exit;
+        tail_length := 1;
+        if (Length(head) >= 2) and (Ord(head[Length(head)]) >= $DC00) and
+            (Ord(head[Length(head)]) <= $DFFF) then
+            tail_length := 2;
+        tail := Copy(head, Length(head) - tail_length + 1, tail_length);
+        head := Copy(head, 1, Length(head) - tail_length);
+        scored_texts := [tail];
+    end
+    else
+        for idx := 0 to High(texts) do
+            if texts[idx] = '' then
+                Exit;
+    budget := 2 + nc_char_lm_code_point_count(head);
+    for idx := 0 to High(scored_texts) do
+        Inc(budget, nc_char_lm_code_point_count(scored_texts[idx]));
+    SetLength(next_texts, Length(scored_texts));
+    for idx := 0 to High(next_texts) do
+        next_texts[idx] := idx;
+    first := 0;
+    while first < Length(chars) do
+    begin
+        size := Min(c_char_lm_partial_query_chars, Length(chars) - first);
+        asked := Copy(chars, first, size);
+        SetLength(query_chars, size * Length(scored_texts));
+        for idx := 0 to High(scored_texts) do
+            for at := 0 to size - 1 do
+                query_chars[idx * size + at] := asked[at];
+        if (query_model.score_texts_query(head, scored_texts, Length(scored_texts), budget,
+            next_texts, query_chars, size, logp, query_logp) < Length(scored_texts)) or
+            (Length(query_logp) <> size * Length(scored_texts)) or
+            (Length(logp) < Length(scored_texts)) then
+            Exit;
+        for idx := 0 to High(scored_texts) do
+        begin
+            if from_context then
+                text_logp[idx] := 0.0
+            else
+                text_logp[idx] := logp[idx];
+            for at := 0 to size - 1 do
+                char_logp[idx][first + at] := query_logp[idx * size + at];
+        end;
+        Inc(first, size);
+    end;
+    Result := True;
+end;
+
+function nc_char_lm_extend_readings(const model: IncCharLm; const context: string;
+    const previous: TArray<TncCharLmReading>; const chars: TArray<string>;
+    const width: Integer; out readings: TArray<TncCharLmReading>): Boolean;
+var
+    texts: TArray<string>;
+    text_logp: TArray<Double>;
+    char_logp: TArray<TArray<Double>>;
+    plain: TArray<Single>;
+    found: TArray<TncCharLmReading>;
+    item: TncCharLmReading;
+    idx, at, place: Integer;
+    base: Double;
+begin
+    Result := False;
+    SetLength(readings, 0);
+    if (model = nil) or (not model.char_lm_ready) or (Length(chars) = 0) or (width < 1) then
+        Exit;
+    SetLength(found, 0);
+    if (Length(previous) = 0) and (context = '') then
+    begin
+        // The first syllable of a text: the characters themselves.
+        if (model.score_texts('', chars, Length(chars), 2 + Length(chars), plain) < Length(chars)) or
+            (Length(plain) < Length(chars)) then
+            Exit;
+        for at := 0 to High(chars) do
+            if plain[at] > c_char_lm_no_logp / 2 then
+            begin
+                item.text := chars[at];
+                item.logp := plain[at];
+                found := found + [item];
+            end;
+    end
+    else
+    begin
+        if Length(previous) = 0 then
+            texts := ['']
+        else
+        begin
+            SetLength(texts, Length(previous));
+            for idx := 0 to High(previous) do
+                texts[idx] := previous[idx].text;
+        end;
+        if not nc_char_lm_query_after(model, context, texts, chars, text_logp, char_logp) then
+            Exit;
+        for idx := 0 to High(texts) do
+        begin
+            base := 0.0;
+            if Length(previous) > 0 then
+                base := previous[idx].logp;
+            for at := 0 to High(chars) do
+                if char_logp[idx][at] > c_char_lm_no_logp / 2 then
+                begin
+                    item.text := texts[idx] + chars[at];
+                    item.logp := base + char_logp[idx][at];
+                    found := found + [item];
+                end;
+        end;
+    end;
+    // The width best, best first; equal ones keep their order.
+    for idx := 0 to High(found) do
+    begin
+        place := Length(readings);
+        while (place > 0) and (readings[place - 1].logp < found[idx].logp) do
+            Dec(place);
+        if place >= width then
+            Continue;
+        Insert(found[idx], readings, place);
+        if Length(readings) > width then
+            SetLength(readings, width);
+    end;
+    Result := Length(readings) > 0;
+end;
+
 function nc_char_lm_extend_continuation(const model: IncCharLm; const context,
-    text: string; const min_probability: Double): string;
+    text: string; const min_probability: Double; const saved_letters: Integer): string;
+const
+    // A hint is taken when it saves this many keys beyond the key that takes it.
+    c_worth_net = 2;
 var
     continuer: IncCharLmContinue;
     next_model: IncCharLmNext;
@@ -1169,11 +1485,35 @@ var
     logp, next_logp: TArray<Single>;
     next_texts: TArray<Integer>;
     current: string;
-    produced, idx: Integer;
+    produced, idx, saved, max_chars: Integer;
+    low, cost: Double;
+
+    // What the next character needs: while the hint is not worth taking it
+    // has nothing to lose; from there on a character more risks the keys
+    // the hint saves for the keys of one character.
+    function least: Double;
+    var
+        net: Double;
+    begin
+        Result := min_probability;
+        if (saved < 0) or (low < 0.0) then
+            Exit;
+        net := saved - 1;
+        if net < c_worth_net then
+            Result := low
+        else
+            Result := Max(low, net / (net + cost));
+    end;
 begin
     Result := '';
     if (model = nil) or (text = '') or (not model.char_lm_ready) then
         Exit;
+    saved := saved_letters;
+    low := nc_char_lm_tab_rule('ext_low', c_char_lm_tab_extend_low_probability);
+    cost := nc_char_lm_tab_rule('ext_cost', c_char_lm_tab_extend_cost);
+    if nc_long_ablated(la_tab_extend_by_gain) then
+        low := -1.0;
+    max_chars := c_char_lm_tab_extend_max_chars;
     // The most probable next character of a text the handle has scored needs
     // no run of its own (the memo keeps the row), and each character more runs
     // one token. The greedy continuation of the native interface runs the
@@ -1185,28 +1525,31 @@ begin
         SetLength(next_texts, 1);
         next_texts[0] := 0;
         current := text;
-        for idx := 1 to c_char_lm_tab_extend_max_chars do
+        for idx := 1 to max_chars do
         begin
             if (next_model.score_texts_next(context, [current], 1,
                 2 + nc_char_lm_code_point_count(context) + nc_char_lm_code_point_count(current),
                 next_texts, 1, logp, next_chars, next_logp) < 1) or (Length(next_chars) < 1) or
                 (Length(next_logp) < 1) or (next_chars[0] = '') or
-                (Exp(next_logp[0]) < min_probability) then
+                (Exp(next_logp[0]) < least) then
                 Break;
             Result := Result + next_chars[0];
             current := current + next_chars[0];
+            if saved >= 0 then
+                Inc(saved, nc_char_lm_syllable_letters(next_chars[0]));
         end;
         Exit;
     end;
     if not Supports(model, IncCharLmContinue, continuer) then
         Exit;
-    produced := continuer.continue_text(context, text, c_char_lm_tab_extend_max_chars,
-        chars, logp);
+    produced := continuer.continue_text(context, text, max_chars, chars, logp);
     for idx := 0 to Min(produced, Min(Length(chars), Length(logp))) - 1 do
     begin
-        if (chars[idx] = '') or (Exp(logp[idx]) < min_probability) then
+        if (chars[idx] = '') or (Exp(logp[idx]) < least) then
             Break;
         Result := Result + chars[idx];
+        if saved >= 0 then
+            Inc(saved, nc_char_lm_syllable_letters(chars[idx]));
     end;
 end;
 
@@ -1558,6 +1901,9 @@ var
     // detail tree over every word (the call made for every group).
     use_joint: Boolean;
     skip: Boolean;
+    both: IncCharLmPlainAndContext;
+    have_plain, have_context: Boolean;
+    context_logp: TArray<Single>;
 
     // The ranker over the group: from the scores after the context in logp
     // (with_context), or from the context-free scores alone, as for input
@@ -1782,7 +2128,25 @@ begin
     finally
         slot_of.Free;
     end;
-    if model.score_texts('', texts, Length(texts), 0, logp) <> Length(texts) then
+    // A trace observes the same decision as typing, including the runner-up.
+    use_joint := (context <> '') and not nc_long_ablated(la_short_context_always);
+    // The context-free scores: known already, or computed in the run that
+    // scores the texts after the context as well, where the model can (one
+    // graph run instead of two, the same scores; 2026-12-17).
+    have_plain := False;
+    have_context := False;
+    if use_joint and Supports(model, IncCharLmPlainAndContext, both) then
+    begin
+        if both.cached_plain_scores(texts, logp) and (Length(logp) = Length(texts)) then
+            have_plain := True
+        else if both.score_texts_plain_and_context(context, texts, logp, context_logp) and
+            (Length(logp) = Length(texts)) and (Length(context_logp) = Length(texts)) then
+        begin
+            have_plain := True;
+            have_context := True;
+        end;
+    end;
+    if not have_plain and (model.score_texts('', texts, Length(texts), 0, logp) <> Length(texts)) then
         Exit;
     SetLength(plain, count);
     SetLength(plain1, count);
@@ -1802,8 +2166,6 @@ begin
             log_weight[idx] := Ln(1.0 + Max(0, candidates[idx].dict_weight));
         log_display[idx] := Ln(1.0 + Max(0, candidates[idx].display_score));
     end;
-    // A trace observes the same decision as typing, including the runner-up.
-    use_joint := (context <> '') and not nc_long_ablated(la_short_context_always);
     if not use_joint then
         best_index := choose(False, plain_lead);
     // With a context the call is made for every group, and the average of the
@@ -1832,7 +2194,9 @@ begin
     second_index := -1;
     if skip and not Assigned(nc_char_lm_short_trace) then
         Exit(True);
-    if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
+    if have_context then
+        logp := context_logp
+    else if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
         Exit;
     best_index := choose(True, plain_lead);
     if skip then

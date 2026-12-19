@@ -18,7 +18,7 @@ uses Winapi.Windows, System.SysUtils, System.Classes, System.SyncObjs,
 
 type
     TncCharLmHost = class(TInterfacedObject, IncCharLm, IncCharLmNext, IncCharLmQuery,
-        IncCharLmContinue)
+        IncCharLmContinue, IncCharLmPlainAndContext)
     private type
         TCreateModel = function(directory: PWideChar; intra_threads: Integer;
             error_text: PWideChar; capacity: Integer): Pointer; cdecl;
@@ -34,6 +34,9 @@ type
             next_count, query_count: Integer; query_code_points: PCardinal;
             out_query_logp: PSingle; timeout_ms: Integer; error_text: PWideChar;
             capacity: Integer): Integer; cdecl;
+        TScoreTextsPlainAndContext = function(handle: Pointer; context: PWideChar;
+            texts: PPWideChar; count: Integer; out_logp: PSingle; timeout_ms: Integer;
+            error_text: PWideChar; capacity: Integer): Integer; cdecl;
         TContinueText = function(handle: Pointer; context, prefix: PWideChar;
             max_chars: Integer; out_text: PWideChar; out_capacity: Integer; out_logp: PSingle;
             timeout_ms: Integer; error_text: PWideChar; capacity: Integer): Integer; cdecl;
@@ -49,6 +52,7 @@ type
         m_score: TScoreTexts;
         m_score_next: TScoreTextsNext;
         m_score_query: TScoreTextsQuery;
+        m_score_plain_and_context: TScoreTextsPlainAndContext;
         m_continue: TContinueText;
         m_destroy: TDestroyModel;
         m_gate: TObject;
@@ -99,6 +103,10 @@ type
             const next_texts: TArray<Integer>; const query_chars: TArray<string>;
             const query_count: Integer; out logp: TArray<Single>;
             out query_logp: TArray<Single>): Integer;
+        function cached_plain_scores(const texts: TArray<string>;
+            out logp: TArray<Single>): Boolean;
+        function score_texts_plain_and_context(const context: string;
+            const texts: TArray<string>; out plain_logp, context_logp: TArray<Single>): Boolean;
         function continue_text(const context, text: string; const max_chars: Integer;
             out chars: TArray<string>; out logp: TArray<Single>): Integer;
         function continue_text_background(const context, text: string;
@@ -163,6 +171,8 @@ end;
 
 const
     c_foreground_wait_ms = 60;
+    // The context-free scores kept, by text; emptied when full.
+    c_plain_entries = 65536;
 
 type
     TncCharLmBackgroundView = class(TInterfacedObject, IncCharLm, IncCharLmNext,
@@ -347,6 +357,8 @@ begin
         // Optional: an older runtime scores without next characters.
         m_score_next := TScoreTextsNext(GetProcAddress(m_module, 'nc_lm_score_next'));
         m_score_query := TScoreTextsQuery(GetProcAddress(m_module, 'nc_lm_score_next_query'));
+        m_score_plain_and_context := TScoreTextsPlainAndContext(
+            GetProcAddress(m_module, 'nc_lm_score_split'));
         m_continue := TContinueText(GetProcAddress(m_module, 'nc_lm_continue'));
         m_destroy := TDestroyModel(GetProcAddress(m_module, 'nc_lm_destroy'));
         if not Assigned(create_model) or not Assigned(m_score) or not Assigned(m_destroy) then
@@ -398,8 +410,6 @@ function TncCharLmHost.score(const background: Boolean; const context: string;
     const query_chars: TArray<string>; const query_count: Integer;
     out logp: TArray<Single>; out next_chars: TArray<string>;
     out next_logp, query_logp: TArray<Single>): Integer;
-const
-    c_plain_entries = 65536;
 var
     missing: TArray<string>;
     slots: TArray<Integer>;
@@ -527,6 +537,85 @@ var
 begin
     Result := score(True, context, texts, min_count, max_nodes, next_texts, 0, query_chars,
         query_count, logp, next_chars, next_logp, query_logp);
+end;
+
+function TncCharLmHost.cached_plain_scores(const texts: TArray<string>;
+    out logp: TArray<Single>): Boolean;
+var
+    at: Integer;
+begin
+    Result := False;
+    SetLength(logp, 0);
+    if not char_lm_ready or not can_cache_plain_scores(texts) then Exit;
+    SetLength(logp, Length(texts));
+    TMonitor.Enter(m_plain_cache);
+    try
+        for at := 0 to High(texts) do
+            if not m_plain_cache.TryGetValue(texts[at], logp[at]) then
+            begin
+                SetLength(logp, 0);
+                Exit;
+            end;
+    finally
+        TMonitor.Exit(m_plain_cache);
+    end;
+    Result := True;
+end;
+
+function TncCharLmHost.score_texts_plain_and_context(const context: string;
+    const texts: TArray<string>; out plain_logp, context_logp: TArray<Single>): Boolean;
+var
+    pointers: TArray<PWideChar>;
+    both: TArray<Single>;
+    idx, count, missing: Integer;
+    error_text: array[0..1023] of WideChar;
+    known: Single;
+begin
+    Result := False;
+    SetLength(plain_logp, 0);
+    SetLength(context_logp, 0);
+    count := Length(texts);
+    if not char_lm_ready or not Assigned(m_score_plain_and_context) or (context = '') or
+        (count = 0) or (2 * count > 256) or (Pos(#0, context) > 0) then Exit;
+    SetLength(pointers, count);
+    for idx := 0 to count - 1 do
+    begin
+        if (texts[idx] = '') or (Pos(#0, texts[idx]) > 0) then Exit;
+        pointers[idx] := PWideChar(texts[idx]);
+    end;
+    SetLength(both, 2 * count);
+    TInterlocked.Increment(m_foreground_waiting);
+    try
+        if not TMonitor.Enter(m_gate, c_foreground_wait_ms) then Exit;
+    finally
+        TInterlocked.Decrement(m_foreground_waiting);
+    end;
+    try
+        if m_score_plain_and_context(m_handle, PWideChar(context), @pointers[0], count, @both[0],
+            m_timeout_ms, @error_text[0], Length(error_text)) <> count then Exit;
+    finally
+        TMonitor.Exit(m_gate);
+    end;
+    plain_logp := Copy(both, 0, count);
+    context_logp := Copy(both, count, count);
+    // Kept as the context-free call keeps them (score).
+    if can_cache_plain_scores(texts) then
+    begin
+        TMonitor.Enter(m_plain_cache);
+        try
+            missing := 0;
+            for idx := 0 to count - 1 do
+                if not m_plain_cache.TryGetValue(texts[idx], known) then
+                    Inc(missing);
+            if m_plain_cache.Count + missing > c_plain_entries then
+                m_plain_cache.Clear;
+            for idx := 0 to count - 1 do
+                m_plain_cache.AddOrSetValue(texts[idx], plain_logp[idx]);
+        finally
+            TMonitor.Exit(m_plain_cache);
+        end;
+    end;
+    Result := True;
 end;
 
 function TncCharLmHost.background_view: IncCharLm;

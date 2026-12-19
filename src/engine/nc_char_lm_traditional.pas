@@ -47,7 +47,7 @@ implementation
 
 type
     TncTraditionalCharLm = class(TInterfacedObject, IncCharLm, IncCharLmNext, IncCharLmQuery,
-        IncCharLmContinue)
+        IncCharLmContinue, IncCharLmPlainAndContext)
     private
         m_model: IncCharLm;
     public
@@ -63,6 +63,10 @@ type
             const min_count, max_nodes: Integer; const next_texts: TArray<Integer>;
             const query_chars: TArray<string>; const query_count: Integer;
             out logp: TArray<Single>; out query_logp: TArray<Single>): Integer;
+        function cached_plain_scores(const texts: TArray<string>;
+            out logp: TArray<Single>): Boolean;
+        function score_texts_plain_and_context(const context: string;
+            const texts: TArray<string>; out plain_logp, context_logp: TArray<Single>): Boolean;
         function continue_text(const context, text: string; const max_chars: Integer;
             out chars: TArray<string>; out logp: TArray<Single>): Integer;
     end;
@@ -247,6 +251,28 @@ begin
     Result := query_model.score_texts_query(nc_traditional_to_simplified(context),
         convert_texts(texts), min_count, max_nodes, next_texts, convert_texts(query_chars),
         query_count, logp, query_logp);
+end;
+
+function TncTraditionalCharLm.cached_plain_scores(const texts: TArray<string>;
+    out logp: TArray<Single>): Boolean;
+var
+    both: IncCharLmPlainAndContext;
+begin
+    SetLength(logp, 0);
+    Result := Supports(m_model, IncCharLmPlainAndContext, both) and
+        both.cached_plain_scores(convert_texts(texts), logp);
+end;
+
+function TncTraditionalCharLm.score_texts_plain_and_context(const context: string;
+    const texts: TArray<string>; out plain_logp, context_logp: TArray<Single>): Boolean;
+var
+    both: IncCharLmPlainAndContext;
+begin
+    SetLength(plain_logp, 0);
+    SetLength(context_logp, 0);
+    Result := Supports(m_model, IncCharLmPlainAndContext, both) and
+        both.score_texts_plain_and_context(nc_traditional_to_simplified(context),
+        convert_texts(texts), plain_logp, context_logp);
 end;
 
 function TncTraditionalCharLm.continue_text(const context, text: string; const max_chars: Integer;

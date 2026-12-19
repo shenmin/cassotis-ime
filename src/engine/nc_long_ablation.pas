@@ -134,7 +134,35 @@ type
         // context-free view puts the page's first word first by
         // c_char_lm_short_skip_lead (nc_char_lm_choose_short, 2026-12-17).
         // Ablated, the call is made for every group, as from 2026-12-12.
-        la_short_context_skip);
+        la_short_context_skip,
+        // Where the one-key completion's immediate choice has no more
+        // characters than the typed syllables (it finishes the syllable being
+        // typed: 这样 at "zheya"), the rerank is not asked
+        // (prepare_one_key_rerank, 2026-12-17). Ablated, the rerank chooses
+        // there as well, as from 2026-12-12.
+        la_onekey_syllable_keep,
+        // Where the long repair's gate refuses the first pass's candidate at
+        // a score of c_long_repair_second_floor or more, the candidate takes
+        // the page's second complete sentence (weighed_rewrite, 2026-12-18).
+        // Ablated, the long choice's runner-up stays there, as before.
+        la_long_refused_second,
+        // What follows a hint's character is taken by the letters the hint
+        // saves so far (nc_char_lm_extend_continuation with saved_letters,
+        // 2026-12-18): freely while the hint is not worth the key that takes
+        // it, and then only where a character more is worth the risk.
+        // Ablated, each character needs the same probability, as before.
+        la_tab_extend_by_gain,
+        // The Tab worker reads the typed syllables itself after the text
+        // before the input and weighs its readings with the page's
+        // (attach_tab_readings, 2026-12-18). Ablated, a hint goes on from
+        // the page's first reading alone, as before.
+        la_tab_own_reading,
+        // A word's next entry that weighs about as much as the heaviest takes
+        // part in the short-phrase stage's drafts as the heaviest does
+        // (c_close_entry_weight, 2026-12-18: 以下 one above 一下 had left
+        // 我修一下 out of the drafts). Ablated, a cut of three words or more
+        // is drafted from each word's heaviest entry alone, as before.
+        la_short_phrase_close_entry);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -155,7 +183,8 @@ const
         'long_context', 'repair_lm_context', 'onekey_tail',
         'short_context_always', 'short_phrase_tail_entry',
         'long_frequency_tiebreak', 'short_phrase_fiction_name', 'single_char_reading_share',
-        'short_context_skip');
+        'short_context_skip', 'onekey_syllable_keep', 'long_refused_second',
+        'tab_extend_by_gain', 'tab_own_reading', 'short_phrase_close_entry');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;
