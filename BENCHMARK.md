@@ -190,6 +190,15 @@ Diagnostic modes are not part of the official table: one gives the run a fresh u
 
 Both latencies start immediately before a key is handed to the engine. `Key` ends when the page of candidates has been read; `Hint` ends when the completion area is settled, which includes the asynchronous work that the Host runs off the keystroke path. Model loading, report output, TSF-to-Host IPC, rendering and real inter-key timing are excluded. The engine is reset before every sentence while dictionary connections, model sessions and runtime caches stay open.
 
+## Fuzzy Pinyin and Typo Variants
+
+Two variants measure input typed otherwise than the reviewed Pinyin. They reuse the cases, runners, scoring and latency protocols of the long-sentence and short-word benchmarks above; only the Pinyin of a case changes, and a case is still judged against the original text.
+
+- **Fuzzy Pinyin** (`Long Sentence Benchmark-16300 Fuzzy`, `Short-word Context Benchmark-65000 Fuzzy`): someone who turns fuzzy Pinyin on does not tell some sounds apart and types either spelling. A case's characters are aligned to its Pinyin, and each syllable that one of the seven most commonly enabled rules reaches (`z`/`zh`, `c`/`ch`, `s`/`sh`, `l`/`n`, `an`/`ang`, `en`/`eng`, `in`/`ing`) takes the other spelling with probability 0.3, decided by a hash of the case's text, the syllable's place and the rule, so the same file comes out every time. A respelled syllable has to be one that some character reads, and a respelling that would let the letters around it read as syllables in more ways is not made. The engine runs with the same seven rules enabled. 14.0% of the long sentences' syllables are respelled (12,716 of 16,300 sentences hold one) and 14.6% of the short words' (18,099 of 65,000 cases).
+- **Typo** (`Long Sentence Benchmark-16300 Typo`): each sentence gets one typo of a typist, its kind and place decided by a hash of the sentence: a key next to the right one on a QWERTY keyboard instead of it, a key left out, a neighbouring key typed before or after the right one, or two neighbouring different letters typed the other way round (4,077, 4,117, 4,139 and 3,967 sentences). Fuzzy Pinyin stays off. About 30% of these typos still leave letters that read as syllables (a key left out of `xian` gives `xia`); no input method can tell such a typo from what was meant, and those cases measure what the language model makes of the other reading.
+
+The case files are `tests/cases/fuzzy_pinyin/` and `tests/cases/typo/`, made from the cases of the fourth reading correction. The results are reported beside the regular ones from the version that introduced them; a regular run of the same version and dictionary is the reference for what the variants cost.
+
 ## Latency Statistics
 
 Latency columns are reported in milliseconds:

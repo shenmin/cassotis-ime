@@ -17,6 +17,7 @@ uses
     nc_address_input,
     nc_wubi_table,
     nc_shape_input,
+    nc_input_respelling,
     nc_emoji,
     nc_wubi_input,
     nc_english_input,
@@ -932,6 +933,12 @@ type
         m_last_debug_commit_segment_path: string;
         m_last_lookup_key: string;
         m_last_lookup_normalized_from: string;
+        // Long input decoded as another spelling (try_respell_input): the
+        // letters as typed, while m_composition_text holds the respelling.
+        m_respelled_from: string;
+        // Fuzzy pinyin off for this composition: a long input is decoded as
+        // typed and respelled by the fuzzy rules as a whole instead.
+        m_fuzzy_suspended: Boolean;
         // The remainder of a partial selection made under a swap-corrected
         // lookup, when the swap lies in it: its keys stay as typed, its
         // lookup may be corrected below the usual length.
@@ -1192,6 +1199,9 @@ type
             const page_size: Integer): Boolean;
         function context_rates_above(const context, text, other: string;
             const margin: Double): Boolean;
+        function apply_fuzzy_short_word(var candidates: TncCandidateList;
+            var source_indices: TArray<Integer>; const context: string;
+            const units, page_size: Integer): Boolean;
         function order_single_chars_by_lm(const context, query: string): Boolean;
         function apply_mixed_abbreviation_top(var candidates: TncCandidateList;
             var source_indices: TArray<Integer>; const page_size: Integer): Boolean;
@@ -1430,6 +1440,8 @@ type
         procedure clear_keystroke_decode_state;
         function composition_reuses_earlier_keys: Boolean;
         procedure build_candidates_core;
+        procedure try_respell_input;
+        function respell_word_lookup: TncRespellWordLookup;
         procedure clear_one_key_completion;
         procedure clear_one_key_completion_feedback_target;
         procedure record_one_key_completion_feedback_target(
@@ -1575,6 +1587,9 @@ type
         // after its shortest code where that is shorter; a word's code where
         // the table holds the word under it.
         function wubi_code_hint(const text: string): string;
+        // The pinyin beside a single character the keys do not spell
+        // ([appearance] candidate_reading_hint; '' for none).
+        function candidate_reading_hint(const candidate: TncCandidate): string;
         function detach_dictionary_provider: TncDictionaryProvider;
         procedure adopt_ready_dictionary_provider(
             const dictionary: TncDictionaryProvider);
@@ -2292,6 +2307,7 @@ begin
     m_pending_commit_literal_choice := False;
     m_pending_commit_fuzzy_choice := False;
     m_pending_commit_fuzzy_text := '';
+    m_respelled_from := '';
     m_pending_commit_query_key := '';
     m_last_lookup_key := '';
     m_last_lookup_normalized_from := '';
@@ -5232,6 +5248,7 @@ begin
     m_pending_commit_literal_choice := False;
     m_pending_commit_fuzzy_choice := False;
     m_pending_commit_fuzzy_text := '';
+    m_respelled_from := '';
     m_pending_commit_segment_path := '';
     m_pending_commit_query_key := '';
     m_composition_built_incrementally := False;
@@ -5686,6 +5703,7 @@ begin
     m_pending_commit_literal_choice := False;
     m_pending_commit_fuzzy_choice := False;
     m_pending_commit_fuzzy_text := '';
+    m_respelled_from := '';
     m_pending_commit_segment_path := '';
     m_pending_commit_query_key := '';
     m_page_index := 0;
@@ -6282,7 +6300,7 @@ end;
 function TncEngine.is_fuzzy_pinyin_active: Boolean;
 begin
     Result := m_config.fuzzy_pinyin_enabled and
-        (m_config.fuzzy_pinyin_rules <> []);
+        (m_config.fuzzy_pinyin_rules <> []) and (not m_fuzzy_suspended);
 end;
 
 function TncEngine.get_candidate_page_size: Integer;
@@ -7676,7 +7694,7 @@ begin
         (m_config.input_mode <> im_chinese) or m_has_pending_commit or
         (m_long_local_repair = nil) or (m_page_index <> 0) or
         (m_config.pinyin_input_scheme <> pis_full_pinyin) or
-        m_config.fuzzy_pinyin_enabled or (m_confirmed_text <> '') or
+        is_fuzzy_pinyin_active or (m_confirmed_text <> '') or
         not m_visible_candidates_cache_valid or
         (m_visible_candidates_cache_composition_text <> m_composition_text) or
         (m_visible_candidates_cache_lookup_key <> m_last_lookup_key) or
@@ -10619,6 +10637,51 @@ begin
             Exit(code);
 end;
 
+// A character of a Wubi code that modern text seldom writes (its weight in
+// the shape table under c_reading_hint_rare_weight: 怿, 骜, not 帧), and a
+// character of a pinyin page none of whose readings the keys begin (a fuzzy
+// match: 知 for zi), show their readings as the strokes and components pages
+// do. A partial, a word, the letters, an emoji or a quick-input entry shows
+// none.
+function TncEngine.candidate_reading_hint(const candidate: TncCandidate): string;
+const
+    c_reading_hint_rare_weight = 100;
+var
+    text, readings, keys, reading: string;
+    weight: Integer;
+    table: TncShapeTable;
+    ch: Char;
+begin
+    Result := '';
+    if (not m_config.candidate_reading_hint) or (m_config.input_mode <> im_chinese) or
+        (candidate.source in [cs_emoji, cs_quick_input, cs_custom_phrase]) or
+        (Trim(candidate.comment) <> '') then
+        Exit;
+    text := Trim(candidate.text);
+    if (text = '') or (get_candidate_text_unit_count(text) <> 1) then Exit;
+    table := get_shape_table;
+    if (table = nil) or (not table.find_char(text, weight, readings)) or
+        (Trim(readings) = '') then
+        Exit;
+    if candidate.source = cs_wubi then
+    begin
+        if weight >= c_reading_hint_rare_weight then Exit;
+    end
+    else
+    begin
+        if is_shuangpin_input or (m_quick_input.kind <> qik_none) or
+            (m_confirmed_text <> '') then
+            Exit;
+        keys := LowerCase(nc_normalize_umlaut_spelling(m_composition_text)).Replace('''', '');
+        if keys = '' then Exit;
+        for ch in keys do
+            if not CharInSet(ch, ['a'..'z']) then Exit;
+        for reading in readings.Split([' '], TStringSplitOptions.ExcludeEmpty) do
+            if reading.StartsWith(keys, True) then Exit;
+    end;
+    Result := nc_shape_reading_display(readings);
+end;
+
 function TncEngine.get_wubi_code: string;
 begin
     // One to four of the keys a to y, nothing confirmed before them and no
@@ -11538,6 +11601,16 @@ const
 var
     build_started_at: UInt64;
 begin
+    // A respelling holds for the build that made it: every key edits the
+    // letters as typed (the display's, as full pinyin keeps them).
+    if m_respelled_from <> '' then
+    begin
+        if not is_shuangpin_input then
+            m_composition_text := LowerCase(m_composition_display_text);
+        m_respelled_from := '';
+        clear_keystroke_decode_state;
+    end;
+    m_fuzzy_suspended := False;
     m_raw_input_candidate := '';
     m_raw_input_selected := False;
     m_raw_input_debug := '';
@@ -11560,6 +11633,17 @@ begin
         Exit;
     end;
     build_started_at := GetTickCount64;
+    // A long input is decoded as typed and, where the fuzzy rules or one
+    // typo undone read better, as respelled (try_respell_input); fuzzy pinyin
+    // is off inside its decode, so the LM stages run as without it.
+    m_fuzzy_suspended := m_config.fuzzy_pinyin_enabled and
+        (m_config.fuzzy_pinyin_rules <> []) and
+        (not nc_long_ablated(la_long_fuzzy_respelling)) and
+        (not is_shuangpin_input) and (m_confirmed_text = '') and
+        ((m_confirmed_segments = nil) or (m_confirmed_segments.Count = 0)) and
+        is_full_pinyin_key(m_composition_text) and
+        (get_effective_compact_pinyin_unit_count(m_composition_text) >=
+        c_keystroke_whole_decode_min_syllables);
     // A fresh page may promote a different reading; let Tab follow it again.
     m_visible_completion_key := '';
     // A key that completes a long input's pinyin gets the candidates of the
@@ -11577,6 +11661,7 @@ begin
     if m_composition_decoded_as_whole then
         clear_keystroke_decode_state;
     build_candidates_core;
+    try_respell_input;
     append_whole_key_readings;
     append_split_syllable_partials;
     append_split_syllable_word;
@@ -11625,6 +11710,272 @@ begin
         Exit;
     end;
     refresh_one_key_completion;
+end;
+
+// A long input decoded as another spelling. With fuzzy pinyin on, the
+// syllables respelled by its rules (nc_best_respellings: the K best paths of
+// the dictionary's heaviest words, each respelled syllable costing a nat);
+// where the letters stop reading as syllables, the letters with one key
+// undone near there (nc_single_edit_corrections), each by its best path. The
+// shared LM reads the rough texts of those paths after the text the long
+// choice reads, beside the first candidate of the page as typed; the best
+// respelling is decoded where its rough text leads that candidate by
+// fuzzy_lead of nc_respell_params (typo_lead for a typo), and kept where the
+// LM puts its own first candidate fuzzy_keep (typo_keep) above the typed
+// one. The respelled composition keeps the keys as typed for the display and
+// every edit (m_respelled_from), and m_composition_text holds the respelling
+// for the page and the commit. Tuned on the official long cases respelled by
+// tools/build_fuzzy_cases.py, rows 2000 to 3499: -2 and 4 kept the first
+// candidate of 267 of the 268 correct inputs the typed decode had right,
+// decoding another spelling for 19 of 322, and fixed 505 of 1,178 respelled.
+// The heaviest dictionary word of a key with as many characters as syllables
+// (no user word, no partial): the words nc_best_respellings builds its paths
+// of.
+function TncEngine.respell_word_lookup: TncRespellWordLookup;
+begin
+    Result := function(const key: string; const units: Integer; out text: string;
+        out weight: Integer): Boolean
+        var
+            items: TncCandidateList;
+            item: TncCandidate;
+            item_weight: Integer;
+        begin
+            Result := False;
+            text := '';
+            weight := 0;
+            if (m_dictionary = nil) or
+                not m_dictionary.lookup_isolated_exact_component(key, items) then
+                Exit;
+            for item in items do
+            begin
+                if (item.source = cs_user) or (Trim(item.comment) <> '') or
+                    (Length(item.text) <> units) then
+                    Continue;
+                if item.has_dict_weight then item_weight := item.dict_weight
+                else item_weight := item.score;
+                if (not Result) or (item_weight > weight) then
+                begin
+                    Result := True;
+                    weight := item_weight;
+                    text := item.text;
+                end;
+            end;
+        end;
+end;
+
+procedure TncEngine.try_respell_input;
+const
+    c_respell_typo_min_letters = 12;
+    // Where the long-sentence benchmarks start (build_candidates).
+    c_respell_min_syllables = 6;
+var
+    letters, context, typed_first, respelled_first, composition: string;
+    decoded_as_whole: Boolean;
+    tokens: TArray<string>;
+    options, found: TncRespellings;
+    option: TncRespelling;
+    corrections: TArray<string>;
+    correction: string;
+    lookup: TncRespellWordLookup;
+    texts: TArray<string>;
+    logp: TArray<Single>;
+    page: TncCandidateList;
+    typo, near: Boolean;
+    params: TncRespellParams;
+    best, k, i: Integer;
+    value, best_value, lead, keep, typed_score: Double;
+    ch: Char;
+
+    function letter_tokens(const value_text: string): TArray<string>;
+    var
+        units: TncPinyinParseResult;
+        idx: Integer;
+    begin
+        Result := nil;
+        units := get_effective_compact_pinyin_syllables(value_text, False);
+        SetLength(Result, Length(units));
+        for idx := 0 to High(units) do
+            Result[idx] := Copy(value_text, units[idx].start_index + 1, units[idx].length);
+    end;
+
+    function first_whole_text: string;
+    begin
+        Result := '';
+        page := get_candidates;
+        if (Length(page) > 0) and (Trim(page[0].comment) = '') and
+            (page[0].source <> cs_user) then
+            Result := Trim(page[0].text);
+    end;
+
+    // The respelled syllables as composition text: an apostrophe only where
+    // the letters would read another way, as double pinyin writes them.
+    function composition_of(const syllables: TArray<string>): string;
+    var
+        parser: TncPinyinParser;
+        candidate: string;
+        idx: Integer;
+
+        function reads_as(const text_value: string; const count: Integer): Boolean;
+        var
+            units: TncPinyinParseResult;
+            unit_idx: Integer;
+        begin
+            units := parser.parse(text_value);
+            Result := Length(units) = count;
+            if Result then
+                for unit_idx := 0 to count - 1 do
+                    if not SameText(units[unit_idx].text, syllables[unit_idx]) then
+                        Exit(False);
+        end;
+    begin
+        Result := '';
+        if Length(syllables) = 0 then Exit;
+        parser := TncPinyinParser.Create;
+        try
+            Result := syllables[0];
+            for idx := 1 to High(syllables) do
+            begin
+                candidate := Result + syllables[idx];
+                if reads_as(candidate, idx + 1) then
+                    Result := candidate
+                else
+                    Result := Result + '''' + syllables[idx];
+            end;
+        finally
+            parser.Free;
+        end;
+    end;
+begin
+    params := nc_respell_params;
+    if (m_respelled_from <> '') or (m_dictionary = nil) or (m_char_lm = nil) or
+        (not m_char_lm.char_lm_ready) or is_shuangpin_input or m_wubi_page or
+        (m_quick_input.kind <> qik_none) or (m_confirmed_text <> '') or
+        ((m_confirmed_segments <> nil) and (m_confirmed_segments.Count > 0)) or
+        (m_config.input_mode <> im_chinese) then
+        Exit;
+    letters := m_composition_text;
+    if (letters = '') or (letters <> m_composition_display_text) then Exit;
+    for ch in letters do
+        if not CharInSet(ch, ['a'..'z']) then Exit;
+    lookup := respell_word_lookup();
+    options := nil;
+    typo := not nc_letters_read_while_typing(letters);
+    if typo then
+    begin
+        if nc_long_ablated(la_long_typo_correction) or
+            (Length(letters) < c_respell_typo_min_letters) then
+            Exit;
+        corrections := nc_single_edit_corrections(letters, params.typo_window);
+        for correction in corrections do
+        begin
+            tokens := letter_tokens(correction);
+            if (Length(tokens) < c_respell_min_syllables) or
+                (String.Join('', tokens) <> correction) then
+                Continue;
+            found := nc_best_respellings(tokens, [], lookup, 1);
+            if Length(found) = 0 then Continue;
+            option := found[0];
+            option.changes := 1;
+            // By the dictionary's path, the best first.
+            i := Length(options);
+            options := options + [option];
+            while (i > 0) and (options[i - 1].score < option.score) do
+            begin
+                options[i] := options[i - 1];
+                Dec(i);
+            end;
+            options[i] := option;
+            if Length(options) > params.typo_count then
+                SetLength(options, params.typo_count);
+        end;
+    end
+    else
+    begin
+        if not m_fuzzy_suspended then Exit;
+        tokens := letter_tokens(letters);
+        if (Length(tokens) < c_respell_min_syllables) or
+            (String.Join('', tokens) <> letters) then
+            Exit;
+        found := nc_best_respellings(tokens, m_config.fuzzy_pinyin_rules, lookup,
+            params.fuzzy_count);
+        typed_score := -MaxDouble;
+        for option in found do
+            if option.changes = 0 then
+                typed_score := option.score;
+        // No LM call where every respelling's path lies params.fuzzy_floor
+        // below the typed one's (a quarter of the correct inputs; none that
+        // a respelling fixed).
+        near := False;
+        for option in found do
+            if option.changes > 0 then
+            begin
+                options := options + [option];
+                near := near or (option.score > typed_score - params.fuzzy_floor);
+            end;
+        if not near then Exit;
+    end;
+    if Length(options) = 0 then Exit;
+    if m_segment_left_context <> '' then
+        context := m_segment_left_context
+    else if m_external_left_context <> '' then
+        context := m_external_left_context
+    else
+        context := m_left_context;
+    context := Trim(context);
+    if nc_long_ablated(la_long_context) then context := '';
+    typed_first := first_whole_text;
+    SetLength(texts, Length(options) + 1);
+    texts[0] := typed_first;
+    if texts[0] = '' then texts[0] := ' ';
+    for k := 0 to High(options) do
+        texts[k + 1] := options[k].text;
+    if m_char_lm.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
+        Exit;
+    best := -1;
+    best_value := 0;
+    for k := 0 to High(options) do
+    begin
+        if typo then
+            value := logp[k + 1]
+        else
+            value := logp[k + 1] + options[k].score - c_respell_change_cost * options[k].changes;
+        if (best < 0) or (value > best_value) then
+        begin
+            best := k;
+            best_value := value;
+        end;
+    end;
+    if typo then
+    begin
+        lead := params.typo_lead;
+        keep := params.typo_keep;
+    end
+    else
+    begin
+        lead := params.fuzzy_lead;
+        keep := params.fuzzy_keep;
+    end;
+    if (typed_first <> '') and (logp[best + 1] - logp[0] <= lead) then Exit;
+    composition := composition_of(options[best].syllables);
+    if composition = '' then Exit;
+    decoded_as_whole := m_composition_decoded_as_whole;
+    m_composition_text := composition;
+    m_respelled_from := letters;
+    clear_keystroke_decode_state;
+    m_composition_decoded_as_whole := True;
+    build_candidates_core;
+    respelled_first := first_whole_text;
+    if (typed_first <> '') and ((respelled_first = '') or
+        (m_char_lm.score_texts(context, [typed_first, respelled_first], 2, 0, logp) <> 2) or
+        (logp[1] - logp[0] <= keep)) then
+    begin
+        // The respelling's own sentence reads no better: the keys as typed.
+        m_composition_text := letters;
+        m_respelled_from := '';
+        m_composition_decoded_as_whole := decoded_as_whole;
+        clear_keystroke_decode_state;
+        build_candidates_core;
+    end;
 end;
 
 procedure TncEngine.build_candidates_core;
@@ -82599,8 +82950,7 @@ var
     begin
         SetLength(out_results, 0);
         if (m_dictionary = nil) or (pinyin_key = '') or
-            (not m_config.fuzzy_pinyin_enabled) or
-            (m_config.fuzzy_pinyin_rules = []) then
+            (not is_fuzzy_pinyin_active) then
         begin
             Exit(False);
         end;
@@ -84401,8 +84751,7 @@ var
             best_score: Integer;
             candidate_tmp: TncCandidate;
         begin
-            if (not m_config.fuzzy_pinyin_enabled) or
-                (m_config.fuzzy_pinyin_rules = []) or
+            if (not is_fuzzy_pinyin_active) or
                 (Length(candidates) = 0) then
             begin
                 Exit;
@@ -95294,8 +95643,7 @@ var
                 input_syllable_count);
         end;
     begin
-        if (not m_config.fuzzy_pinyin_enabled) or
-            (m_config.fuzzy_pinyin_rules = []) or
+        if (not is_fuzzy_pinyin_active) or
             (visible_limit <= 0) or (reserve_count <= 0) or
             (Length(candidates) = 0) then
         begin
@@ -127899,8 +128247,7 @@ var
             is_full_pinyin_key(lookup_text) and
             (not all_initial_compact_query) and
             (not has_internal_dangling_initial) and
-            (not (m_config.fuzzy_pinyin_enabled and
-            (m_config.fuzzy_pinyin_rules <> []))) and
+            (not is_fuzzy_pinyin_active) and
             (not has_strong_full_query_exact_complete_candidate_local) and
             (has_short_extendable_tail_prefix_local or
             has_extendable_same_syllable_tail_local(lookup_text,
@@ -127968,8 +128315,7 @@ var
                 raw_candidates) then
             begin
                 m_candidates := raw_candidates;
-                if m_config.fuzzy_pinyin_enabled and
-                    (m_config.fuzzy_pinyin_rules <> []) and
+                if is_fuzzy_pinyin_active and
                     build_lightweight_sentence_candidates(lookup_text,
                     lightweight_sentence_candidates) then
                 begin
@@ -128281,8 +128627,7 @@ var
             is_full_pinyin_key(lookup_text) and
             (not all_initial_compact_query) and
             (not has_internal_dangling_initial) and
-            (not (m_config.fuzzy_pinyin_enabled and
-            (m_config.fuzzy_pinyin_rules <> []))) and
+            (not is_fuzzy_pinyin_active) and
             (not has_strong_full_query_exact_complete_candidate_local) and
             (has_short_extendable_tail_prefix_local or
             has_extendable_same_syllable_tail_local(lookup_text,
@@ -129904,8 +130249,7 @@ var
 
         if short_full_exact_query and has_raw_candidates and raw_from_dictionary and
             (input_syllable_count >= 4) and (input_syllable_count <= 6) and
-            (not (m_config.fuzzy_pinyin_enabled and
-            (m_config.fuzzy_pinyin_rules <> []))) and
+            (not is_fuzzy_pinyin_active) and
             (not has_short_exact_complete_anchor(raw_candidates)) then
         begin
             m_candidates := raw_candidates;
@@ -140578,6 +140922,92 @@ begin
     Result := True;
 end;
 
+// With fuzzy pinyin and a context, a word fuzzy pinyin matched competes with
+// the page's first word, which the short-word choice settled among the words
+// the keys spell: the shared LM reads both after the context, each with a
+// little of its dictionary weight (as order_single_chars_by_lm weighs a
+// character), a fuzzy word losing word_cost of nc_respell_params a respelled
+// syllable ("sijian" for 时间 after 没有). The four first such words of the
+// page's first sixteen candidates take part, in one call. Without a context
+// the dictionary's order stays. Ablation short_word_fuzzy.
+function TncEngine.apply_fuzzy_short_word(var candidates: TncCandidateList;
+    var source_indices: TArray<Integer>; const context: string;
+    const units, page_size: Integer): Boolean;
+const
+    c_fuzzy_word_count = 4;
+    // Where on the page such words are looked for.
+    c_fuzzy_word_window = 16;
+    // As c_single_char_weight_nats: a weight 100 higher is worth 0.58 nats.
+    c_fuzzy_word_weight_nats = 0.0057565;
+var
+    texts: TArray<string>;
+    slots: TArray<Integer>;
+    logp: TArray<Single>;
+    text, lm_context: string;
+    idx, best: Integer;
+    value, best_value: Double;
+    chosen: TncCandidate;
+
+    function weight_nats(const candidate: TncCandidate): Double;
+    begin
+        if candidate.has_dict_weight then
+            Result := c_fuzzy_word_weight_nats * Min(candidate.dict_weight, 1000)
+        else
+            Result := 0;
+    end;
+begin
+    Result := False;
+    if (not is_fuzzy_pinyin_active) or nc_long_ablated(la_short_word_fuzzy) or
+        (nc_respell_params.word_cost < 0) or (not m_char_lm_short_enabled) or
+        (m_char_lm = nil) or (not m_char_lm.char_lm_ready) or (Length(candidates) < 2) or
+        (Length(candidates) <> Length(source_indices)) then
+        Exit;
+    lm_context := Trim(context);
+    if lm_context = '' then Exit;
+    text := Trim(candidates[0].text);
+    if (text = '') or (Trim(candidates[0].comment) <> '') or (candidates[0].fuzzy_cost > 0) or
+        (candidates[0].source = cs_user) or (get_candidate_text_unit_count(text) <> units) then
+        Exit;
+    texts := [text];
+    slots := [0];
+    for idx := 1 to Min(High(candidates), c_fuzzy_word_window - 1) do
+    begin
+        if Length(slots) > c_fuzzy_word_count then Break;
+        text := Trim(candidates[idx].text);
+        if (candidates[idx].fuzzy_cost <= 0) or (text = '') or
+            (Trim(candidates[idx].comment) <> '') or (candidates[idx].source = cs_user) or
+            (get_candidate_text_unit_count(text) <> units) then
+            Continue;
+        texts := texts + [text];
+        slots := slots + [idx];
+    end;
+    if Length(slots) < 2 then Exit;
+    try
+        if (m_char_lm.score_texts(lm_context, texts, Length(texts), 0, logp) <> Length(texts)) or
+            (Length(logp) <> Length(texts)) then
+            Exit;
+    except
+        Exit;
+    end;
+    best := 0;
+    best_value := logp[0] + weight_nats(candidates[0]);
+    for idx := 1 to High(slots) do
+    begin
+        value := logp[idx] + weight_nats(candidates[slots[idx]]) -
+            nc_respell_params.word_cost * candidates[slots[idx]].fuzzy_cost;
+        if value > best_value then
+        begin
+            best := idx;
+            best_value := value;
+        end;
+    end;
+    if best = 0 then Exit;
+    chosen := candidates[slots[best]];
+    promote_char_lm_candidate(candidates, source_indices, chosen,
+        source_indices[slots[best]], page_size);
+    Result := True;
+end;
+
 // A single syllable after a context: what comes next decides among its
 // characters, with a little of the dictionary's weight (how often modern text
 // uses each). The first sixteen characters of the page take the places they
@@ -140610,9 +141040,10 @@ var
     key, text, head, tail, trace_line: string;
     idx, count, window, tail_length, best, other: Integer;
     used: TArray<Boolean>;
-    known, traditional, sharing, learned_first: Boolean;
+    known, traditional, sharing, learned_first, fuzzy_chars: Boolean;
     value: Single;
     window_texts, window_forms: TArray<string>;
+    fuzzy_variants: TncFuzzyPinyinSyllableVariants;
 
     // The model scores a character whatever it reads: 会 after 已经6个5 has
     // the probability of hui, and typed kuai it came second (the user,
@@ -140623,12 +141054,16 @@ var
     // not read so. Replayed on single characters of text the LM never saw
     // (tools/single_char_order_replay.py), a share at this strength gained the
     // most first choices; twice as strong began to cost them.
-    function reading_share_nats(const candidate_text: string): Double;
+    // A character fuzzy pinyin matched takes the share of the heaviest of
+    // its readings the rules make of the typed syllable (是 typed si: shi).
+    function reading_share_nats(const candidate_text: string;
+        const fuzzy: Boolean): Double;
     var
         readings: TArray<string>;
         weights: TArray<Integer>;
-        at, typed, top: Integer;
+        at, typed, top, variant_index: Integer;
         sum: Double;
+        matches: Boolean;
     begin
         Result := 0;
         if not m_dictionary.get_reading_weights(candidate_text, readings, weights) or
@@ -140638,7 +141073,12 @@ var
         top := weights[0];
         for at := 0 to High(readings) do
         begin
-            if readings[at] = LowerCase(query) then
+            matches := readings[at] = LowerCase(query);
+            if fuzzy and not matches then
+                for variant_index := 0 to High(fuzzy_variants) do
+                    if readings[at] = fuzzy_variants[variant_index].text then
+                        matches := True;
+            if matches and ((typed < 0) or (weights[at] > weights[typed])) then
                 typed := at;
             top := Max(top, weights[at]);
         end;
@@ -140676,7 +141116,8 @@ var
 begin
     Result := False;
     if (not m_char_lm_short_enabled) or (m_char_lm = nil) or (m_dictionary = nil) or
-        (Trim(context) = '') or (Length(m_candidates) < 2) or is_fuzzy_pinyin_active or
+        (Trim(context) = '') or (Length(m_candidates) < 2) or
+        (is_fuzzy_pinyin_active and nc_long_ablated(la_single_char_fuzzy)) or
         (m_candidates[0].source = cs_user) or
         not nc_is_canonical_pinyin_syllable(LowerCase(query)) then
         Exit;
@@ -140699,6 +141140,10 @@ begin
         end;
     end;
     traditional := m_config.dictionary_variant = dv_traditional;
+    fuzzy_chars := is_fuzzy_pinyin_active and (nc_respell_params.char_cost >= 0);
+    if fuzzy_chars then
+        fuzzy_variants := nc_build_fuzzy_syllable_variants(LowerCase(query),
+            m_config.fuzzy_pinyin_rules);
     count := 0;
     window := 0;
     SetLength(slots, c_single_char_lm_max);
@@ -140709,8 +141154,12 @@ begin
             ((window >= c_single_char_lm_count) and not traditional) then
             Break;
         text := Trim(m_candidates[idx].text);
+        // A character fuzzy pinyin matched takes part, each respelled syllable
+        // costing char_cost of nc_respell_params (a negative cost: it keeps its
+        // place, and the context orders the characters the keys spell).
         if (text = '') or (Trim(m_candidates[idx].comment) <> '') or
-            (get_candidate_text_unit_count(text) <> 1) then
+            (get_candidate_text_unit_count(text) <> 1) or
+            ((m_candidates[idx].fuzzy_cost > 0) and not fuzzy_chars) then
             Continue;
         if window < c_single_char_lm_count then
         begin
@@ -140774,7 +141223,11 @@ begin
             scores[idx] := scores[idx] + c_single_char_weight_nats *
                 m_candidates[slots[idx]].dict_weight;
         if sharing then
-            scores[idx] := scores[idx] + reading_share_nats(texts[idx]);
+            scores[idx] := scores[idx] + reading_share_nats(texts[idx],
+                m_candidates[slots[idx]].fuzzy_cost > 0);
+        if m_candidates[slots[idx]].fuzzy_cost > 0 then
+            scores[idx] := scores[idx] - nc_respell_params.char_cost *
+                m_candidates[slots[idx]].fuzzy_cost;
         if learned_first and (slots[idx] = 0) then
             scores[idx] := scores[idx] + learned_context_margin;
     end;
@@ -141651,7 +142104,7 @@ begin
     if (m_long_local_repair = nil) or (m_dictionary = nil) or (m_page_index <> 0) or
         (Length(candidates) = 0) or (Length(source_indices) <> Length(candidates)) or
         (expected_units < 6) or (expected_units > 40) or
-        m_config.fuzzy_pinyin_enabled or (m_confirmed_text <> '') or
+        is_fuzzy_pinyin_active or (m_confirmed_text <> '') or
         (candidates[0].source = cs_user) or
         (candidates[0].comment <> '') or
         (Length(candidates[0].text) <> expected_units) then Exit;
@@ -142011,6 +142464,10 @@ var
     boundary_key: string;
     looked_up: TArray<TArray<Boolean>>;
     readings: TArray<TArray<string>>;
+    // Syllables respelled by the fuzzy rules in each reading (0: as typed).
+    reading_changes: TArray<Integer>;
+    respellings: TncRespellings;
+    respelling: TncRespelling;
     reading_words: TArray<TArray<TArray<TArray<string>>>>;
     reading_weights: TArray<TArray<TArray<TArray<Integer>>>>;
     reading_looked_up: TArray<TArray<TArray<Boolean>>>;
@@ -142774,7 +143231,12 @@ begin
     if (m_long_local_repair = nil) or (m_dictionary = nil) or (m_page_index <> 0) or
         (Length(candidates) = 0) or (Length(source_indices) <> Length(candidates)) or
         (units < 3) or (units >= c_char_lm_long_min_units) or
-        m_config.fuzzy_pinyin_enabled or
+        // With fuzzy pinyin a page led by a whole fuzzy match keeps it; else
+        // the stage writes the phrase of the syllables as typed, as without
+        // it (a fuzzy word with the rest of the keys behind it is no answer:
+        // taci + qiongle led by 他吃).
+        (is_fuzzy_pinyin_active and (candidates[0].fuzzy_cost > 0) and
+        (Trim(candidates[0].comment) = '')) or
         not Supports(m_long_local_repair, IncShortPhraseCorrector, corrector) then Exit;
     // A word kept in front with the rest of the input as its comment (from
     // the key before, or a dictionary word before a short tail) is no
@@ -142909,6 +143371,32 @@ begin
     // pinyin spells every syllable with its own two keys).
     readings := [keys];
     if m_config.pinyin_input_scheme = pis_full_pinyin then collect_readings(0, nil);
+    SetLength(reading_changes, Length(readings));
+    // With fuzzy pinyin the syllables also read as the fuzzy rules respell
+    // them: the best spellings by the dictionary's heaviest words
+    // (nc_best_respellings) are readings as well, each respelled syllable
+    // costing phrase_cost of nc_respell_params in the LM's scores, so that a
+    // draft of the keys as typed keeps its place unless the LM prefers the
+    // other clearly ("zexiezi" for 这些字, typed by someone who does not tell
+    // z from zh).
+    if is_fuzzy_pinyin_active and (m_config.pinyin_input_scheme = pis_full_pinyin) and
+        not nc_long_ablated(la_short_phrase_fuzzy) and
+        (nc_respell_params.phrase_readings > 0) then
+    begin
+        respellings := nc_best_respellings(keys, m_config.fuzzy_pinyin_rules,
+            respell_word_lookup(), nc_respell_params.phrase_readings + 1);
+        for respelling in respellings do
+        begin
+            if (respelling.changes = 0) or (Length(respelling.syllables) <> units) then Continue;
+            index := 0;
+            while (index < Length(readings)) and
+                (String.Join('''', readings[index]) <> String.Join('''', respelling.syllables)) do
+                Inc(index);
+            if index < Length(readings) then Continue;
+            readings := readings + [respelling.syllables];
+            reading_changes := reading_changes + [respelling.changes];
+        end;
+    end;
     if yielding_entry and not (word_in_input_above_entry and
         transitions_hold_phrase_above_entry) then
     begin
@@ -143149,6 +143637,14 @@ begin
                 plain_scores := Copy(scores, Length(drafts), Length(drafts));
                 SetLength(scores, Length(drafts));
                 scored := Length(drafts);
+                for index := 0 to High(drafts) do
+                    if reading_changes[draft_readings[index]] > 0 then
+                    begin
+                        scores[index] := scores[index] -
+                            nc_respell_params.phrase_cost * reading_changes[draft_readings[index]];
+                        plain_scores[index] := plain_scores[index] -
+                            nc_respell_params.phrase_cost * reading_changes[draft_readings[index]];
+                    end;
                 if context_free then
                     for index := 0 to High(drafts) do
                     begin
@@ -151818,8 +152314,7 @@ var
         begin
             SetLength(out_results, 0);
         end;
-        if m_config.fuzzy_pinyin_enabled and
-            (m_config.fuzzy_pinyin_rules <> []) and
+        if is_fuzzy_pinyin_active and
             m_dictionary.lookup_fuzzy_full_pinyin_bounded(pinyin_key,
             fuzzy_results, 1, 6, 4, 16) then
         begin
@@ -157675,6 +158170,7 @@ begin
     m_pending_commit_literal_choice := False;
     m_pending_commit_fuzzy_choice := False;
     m_pending_commit_fuzzy_text := '';
+    m_respelled_from := '';
     m_pending_commit_segment_path := '';
     m_page_index := 0;
     build_candidates;
@@ -157744,6 +158240,7 @@ begin
     m_pending_commit_literal_choice := False;
     m_pending_commit_fuzzy_choice := False;
     m_pending_commit_fuzzy_text := '';
+    m_respelled_from := '';
     m_pending_commit_segment_path := '';
     m_pending_commit_query_key := '';
 end;
@@ -165321,8 +165818,7 @@ var
         end;
         has_fuzzy_exact_lookup := False;
         SetLength(fuzzy_exact_results, 0);
-        if m_config.fuzzy_pinyin_enabled and
-            (m_config.fuzzy_pinyin_rules <> []) and (m_dictionary <> nil) then
+        if is_fuzzy_pinyin_active and (m_dictionary <> nil) then
         begin
             if is_shuangpin_input then
             begin
@@ -190609,13 +191105,15 @@ var
             else
                 char_lm_context := m_left_context;
             if (m_page_index = 0) and (not m_candidate_navigation_started) and
-                (expected_units >= 2) and (expected_units <= 4) and
-                (not is_fuzzy_pinyin_active) then
+                (expected_units >= 2) and (expected_units <= 4) then
             begin
                 short_context_swapped := False;
                 // A promotion freezes later pages.
                 if apply_char_lm_short_top(Result, visible_source_indices,
                     char_lm_context, normalized_pinyin, visible_page_size) then
+                    short_context_swapped := True;
+                if apply_fuzzy_short_word(Result, visible_source_indices,
+                    char_lm_context, expected_units, visible_page_size) then
                     short_context_swapped := True;
             end;
             if apply_char_lm_long_top(Result, visible_source_indices, char_lm_context,
@@ -191141,8 +191639,7 @@ begin
                 end;
             end;
         end;
-        if m_config.fuzzy_pinyin_enabled and
-            (m_config.fuzzy_pinyin_rules <> []) then
+        if is_fuzzy_pinyin_active then
         begin
             apply_single_syllable_fuzzy_exact_ranking;
             if short_exact_query_mode then
@@ -194327,6 +194824,7 @@ begin
     m_pending_commit_literal_choice := False;
     m_pending_commit_fuzzy_choice := False;
     m_pending_commit_fuzzy_text := '';
+    m_respelled_from := '';
     m_pending_commit_segment_path := '';
     normalized_pinyin := m_pending_commit_query_key;
     m_pending_commit_query_key := '';

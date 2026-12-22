@@ -186,7 +186,8 @@ type
             const selection_keys: string = '123456789';
             const raw_input_text: string = ''; const raw_input_selected: Boolean = False;
             const code_hint: TFunc<string, string> = nil;
-            const preedit_caret: Integer = -1);
+            const preedit_caret: Integer = -1;
+            const reading_hint: TFunc<TncCandidate, string> = nil);
         // Debug mode shows it in the completion row in place of the brand,
         // within the row's width: the window keeps its size.
         procedure set_debug_context(const text: string; const source: TncLeftContextSource;
@@ -2273,7 +2274,8 @@ procedure TncCandidateWindow.update_candidates(const candidates: TncCandidateLis
     const pages: TncCandidatePages; const generation: UInt64;
     const quick_input_active: Boolean; const selection_keys: string;
     const raw_input_text: string; const raw_input_selected: Boolean;
-    const code_hint: TFunc<string, string>; const preedit_caret: Integer);
+    const code_hint: TFunc<string, string>; const preedit_caret: Integer;
+    const reading_hint: TFunc<TncCandidate, string>);
 const
     c_show_page_label = False;
 var
@@ -2433,6 +2435,10 @@ begin
             else if Assigned(code_hint) and (m_candidate_pages[i] = 0) and
                 (m_candidate_slots[i] = 0) and (not candidate_has_pinyin_tail(displayed[i])) then
                 hint := code_hint(displayed[i].text);
+            // The pinyin of a character the keys do not spell (the host
+            // gives the function where the option is on).
+            if (hint = '') and Assigned(reading_hint) then
+                hint := reading_hint(displayed[i]);
             m_candidate_suffixes[i] := hint;
             m_candidate_lines.Add(format_candidate_text(displayed[i]));
         end;

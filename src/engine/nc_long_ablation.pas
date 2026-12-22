@@ -162,7 +162,31 @@ type
         // (c_close_entry_weight, 2026-12-18: 以下 one above 一下 had left
         // 我修一下 out of the drafts). Ablated, a cut of three words or more
         // is drafted from each word's heaviest entry alone, as before.
-        la_short_phrase_close_entry);
+        la_short_phrase_close_entry,
+        // A long input decoded as respelled by the fuzzy rules where that
+        // reads better, fuzzy pinyin off inside the decode
+        // (TncEngine.try_respell_input, 2026-12-22). Ablated, a long input
+        // takes fuzzy words span by span in its decode, as before.
+        la_long_fuzzy_respelling,
+        // A long input whose letters stop reading as syllables decoded with
+        // one key undone near there where that reads better
+        // (nc_single_edit_corrections, 2026-12-22). Ablated, it is decoded as
+        // typed, as before.
+        la_long_typo_correction,
+        // With fuzzy pinyin the short-phrase stage drafts the syllables as the
+        // fuzzy rules respell them as well (apply_short_phrase_lm,
+        // 2026-12-22). Ablated, it drafts the syllables as typed.
+        la_short_phrase_fuzzy,
+        // With fuzzy pinyin the shared LM orders a syllable's characters after
+        // a context, those fuzzy pinyin matched keeping their places
+        // (order_single_chars_by_lm, 2026-12-22). Ablated, fuzzy pinyin keeps
+        // the dictionary's order, as before.
+        la_single_char_fuzzy,
+        // With fuzzy pinyin and a context a word fuzzy pinyin matched competes
+        // with the page's first word by the shared LM
+        // (apply_fuzzy_short_word, 2026-12-22). Ablated, the words the keys
+        // spell keep the first place.
+        la_short_word_fuzzy);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -184,7 +208,9 @@ const
         'short_context_always', 'short_phrase_tail_entry',
         'long_frequency_tiebreak', 'short_phrase_fiction_name', 'single_char_reading_share',
         'short_context_skip', 'onekey_syllable_keep', 'long_refused_second',
-        'tab_extend_by_gain', 'tab_own_reading', 'short_phrase_close_entry');
+        'tab_extend_by_gain', 'tab_own_reading', 'short_phrase_close_entry',
+        'long_fuzzy_respelling', 'long_typo_correction', 'short_phrase_fuzzy',
+        'single_char_fuzzy', 'short_word_fuzzy');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

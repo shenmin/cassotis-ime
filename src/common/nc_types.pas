@@ -296,6 +296,9 @@ type
         candidate_expand_on_paging: Boolean;
         // One candidate a line, the current page only; no expansion on paging.
         candidate_vertical: Boolean;
+        // The pinyin beside a single character the keys do not spell: a rare
+        // character of a Wubi code, a character fuzzy pinyin matched.
+        candidate_reading_hint: Boolean;
         candidate_page_key_scheme: TncCandidatePageKeyScheme;
         one_key_completion_key: TncOneKeyCompletionKey;
         second_third_candidate_keys: TncSecondThirdCandidateKeys;

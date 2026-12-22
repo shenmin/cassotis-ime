@@ -113,7 +113,7 @@ Codes contain 1–32 ASCII letters and are case-insensitive. Full Pinyin and Dou
 | Key | Meaning | Allowed values | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `fuzzy_enabled` | Master fuzzy-Pinyin switch | `true` / `false` | `false` | When enabled, only rules listed in `fuzzy_rules` are applied. |
-| `fuzzy_rules` | Enabled fuzzy-Pinyin rules | Comma-separated rule names | Empty | Supports `z-zh`, `c-ch`, `s-sh`, `l-n`, `f-h`, `r-l`, `an-ang`, `en-eng`, `in-ing`, `ian-iang`, and `uan-uang`. |
+| `fuzzy_rules` | Enabled fuzzy-Pinyin rules | Comma-separated rule names | Empty | Supports `z-zh`, `c-ch`, `s-sh`, `l-n`, `f-h`, `r-l`, `an-ang`, `en-eng`, `in-ing`, `ian-iang`, and `uan-uang`. Every language-model stage keeps working: sentences, phrases, short words and single characters compare the spelling the rules make of the keys with the spelling typed, and the respelled reading goes first only where it reads clearly better. |
 
 ---
 
@@ -128,6 +128,7 @@ Codes contain 1–32 ASCII letters and are case-insensitive. Full Pinyin and Dou
 | `candidate_vertical` | Vertical candidate list | `true` / `false` | `false` | One candidate per line, current page only; Up/Down move one item at a time and the page keys turn pages. When on, rows no longer expand on paging (`candidate_expand_on_paging` reads as `false`). In the settings it and the next option are one choice, **排列** (Layout): horizontal, horizontal with rows expanded on paging, or vertical. |
 | `candidate_expand_on_paging` | Expand candidate rows when paging | `true` / `false` | `false` | Press Up/Down or page forward to expand up to three pages. Up/Down and page keys move between rows while keeping the selected number, or selecting the last item if the target row is shorter. Up on the first row expands without wrapping to the last page. While Pinyin is being typed, Left/Right move the caret by syllable and `Shift+Left` / `Shift+Right` move by one item. Only the active row shows numbers; other rows reserve the same space so words do not shift when switching rows. Number keys select from the active row only; the Tab area is unchanged. |
 | `candidate_color_scheme` | Candidate window theme | `clear-white` / `moon-white` / `celadon` / `clear-blue` / `pine-ink` / `indigo-night` | `clear-white` | Corresponds to the six built-in light and dark themes. |
+| `candidate_reading_hint` | Pinyin after rare characters | `true` / `false` | `true` | A rare character typed by its Wubi code, and a single character that only fuzzy Pinyin matched to the keys, show their Pinyin after them in a muted colour (readings of a polyphonic character separated by `/`). In the settings: General > Input, **生僻字后显示拼音**. |
 | `input_mode_hint` | Mode label beside the caret | `true` / `false` | `true` | Briefly shows 中 or 英 above the caret when the mode is switched or Cassotis is switched to; a field that takes the focus gets it in English mode only. Not shown in password fields or where the caret cannot be located. |
 | `candidate_at_input_start` | Candidate window at the start of the input | `true` / `false` | `true` | The window's left edge lines up with the start of the text being typed and stays there for the whole input; `false` makes it follow the caret. |
 
@@ -224,6 +225,7 @@ candidate_page_size=9
 candidate_expand_on_paging=false
 candidate_vertical=false
 shuangpin_full_pinyin=false
+candidate_reading_hint=true
 candidate_color_scheme=clear-white
 input_mode_hint=true
 candidate_at_input_start=true

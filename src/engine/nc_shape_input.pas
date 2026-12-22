@@ -33,6 +33,8 @@ type
         m_component_readings: TArray<TArray<string>>;
         // The decompositions by each reading of their first component.
         m_by_first_reading: TDictionary<string, TArray<Integer>>;
+        // A character's index in the table.
+        m_char_index: TDictionary<string, Integer>;
         function component_rank(const keys: string; const parts: TArray<Integer>): Integer;
     public
         constructor Create;
@@ -42,6 +44,10 @@ type
         function char_count: Integer;
         function char_text(const index: Integer): string;
         function char_strokes(const index: Integer): string;
+        // A character's weight and readings (the heavier ones, at most three,
+        // separated by spaces); False for one the table lacks.
+        function find_char(const text: string; out weight: Integer;
+            out readings: string): Boolean;
         // The characters whose strokes the keys spell (h s p n z), in this
         // order: the whole order, then its beginning, each heaviest first;
         // then, while fewer than limit, the same where 竖 and 折 count as one
@@ -157,11 +163,13 @@ constructor TncShapeTable.Create;
 begin
     inherited Create;
     m_by_first_reading := TDictionary<string, TArray<Integer>>.Create;
+    m_char_index := TDictionary<string, Integer>.Create;
 end;
 
 destructor TncShapeTable.Destroy;
 begin
     m_by_first_reading.Free;
+    m_char_index.Free;
     inherited Destroy;
 end;
 
@@ -244,6 +252,9 @@ begin
         SetLength(m_weights, char_count_value);
         SetLength(m_readings, char_count_value);
         SetLength(m_strokes, char_count_value);
+        m_char_index.Clear;
+        for idx := 0 to char_count_value - 1 do
+            m_char_index.TryAdd(m_chars[idx], idx);
 
         // Components are numbered as the decompositions first use them; one
         // without readings leaves its decomposition out.
@@ -496,6 +507,21 @@ begin
         Result[idx].text := m_chars[matches[idx]];
         Result[idx].comment := nc_shape_reading_display(m_readings[matches[idx]]);
         Result[idx].source := cs_quick_input;
+    end;
+end;
+
+function TncShapeTable.find_char(const text: string; out weight: Integer;
+    out readings: string): Boolean;
+var
+    index: Integer;
+begin
+    weight := 0;
+    readings := '';
+    Result := m_char_index.TryGetValue(text, index);
+    if Result then
+    begin
+        weight := m_weights[index];
+        readings := m_readings[index];
     end;
 end;
 

@@ -256,6 +256,7 @@ type
         m_chk_shuangpin_full_pinyin: TncModernCheckBox;
         m_chk_tab_memory: TncModernCheckBox;
         m_chk_emoji_candidates: TncModernCheckBox;
+        m_chk_reading_hint: TncModernCheckBox;
         m_chk_show_status_widget: TncModernCheckBox;
         m_chk_input_mode_hint: TncModernCheckBox;
         m_track_status_widget_transparency: TTrackBar;
@@ -624,6 +625,8 @@ resourcestring
     SRememberProgramModeHint = '离开一个程序时记住它的中英文状态，回到它时恢复（言泉运行期间有效）；' +
         '没有记住的程序，列表中的用英文，其他程序用共同的状态。';
     SCheckEmojiCandidates = '候选中显示 Emoji 表情';
+    SCheckReadingHint = '生僻字后显示拼音';
+    SReadingHintHint = '五笔编码打出的生僻字、模糊音匹配到的字，在候选后面以浅色显示它的拼音。';
     SEmojiCandidatesHint = '有对应表情（emoji）的词，后面跟着显示表情，每页最多两个；' +
         '选中表情只上屏表情本身。';
     SCheckWubiContextOrder = '重码按上下文排序';
@@ -2532,6 +2535,7 @@ begin
     update_check_box_metrics(m_chk_shuangpin_full_pinyin);
     update_check_box_metrics(m_chk_tab_memory);
     update_check_box_metrics(m_chk_emoji_candidates);
+    update_check_box_metrics(m_chk_reading_hint);
     update_check_box_metrics(m_chk_remember_program_mode);
     update_check_box_metrics(m_chk_decimal_period_after_digit);
     update_check_box_metrics(m_chk_fuzzy_pinyin_enabled);
@@ -2881,6 +2885,19 @@ begin
     m_chk_auto_english.Hint := SAutoEnglishHint;
     m_chk_auto_english.ShowHint := True;
     place_in_control_column(m_chk_auto_english, input_group);
+    // Beside it, under the emoji box: the card does not grow.
+    m_chk_reading_hint := create_check_box(Self, input_group,
+        top + scale_ui(c_check_row_pitch), SCheckReadingHint, mark_dirty);
+    m_chk_reading_hint.Name := 'ReadingHint';
+    m_chk_reading_hint.Hint := SReadingHintHint;
+    m_chk_reading_hint.ShowHint := True;
+    m_chk_reading_hint.Left := m_chk_emoji_candidates.Left;
+    m_chk_reading_hint.Width := input_group.ClientWidth -
+        m_chk_reading_hint.Left - scale_ui(c_label_left);
+    m_chk_reading_hint.Anchors := [akLeft, akTop, akRight];
+    m_chk_auto_english.Width := m_chk_reading_hint.Left - m_chk_auto_english.Left -
+        scale_ui(8);
+    m_chk_auto_english.Anchors := [akLeft, akTop];
     fit_section_height(input_group, m_chk_auto_english);
 
     punctuation_group := create_section_group(Self, m_scroll_general, SGroupPunctuation,
@@ -5114,6 +5131,7 @@ begin
         m_chk_wubi_context_order.Checked := default_engine_config.wubi_context_order;
         m_chk_shuangpin_full_pinyin.Checked := default_engine_config.shuangpin_full_pinyin;
         m_chk_emoji_candidates.Checked := default_engine_config.emoji_candidates;
+        m_chk_reading_hint.Checked := default_engine_config.candidate_reading_hint;
         m_edit_english_programs.Text := StringReplace(default_engine_config.english_programs, ',', ', ',
             [rfReplaceAll]);
         m_chk_remember_program_mode.Checked := default_engine_config.remember_program_mode;
@@ -5753,6 +5771,8 @@ begin
         m_chk_shuangpin_full_pinyin.Checked := m_engine_config.shuangpin_full_pinyin;
     if m_chk_emoji_candidates <> nil then
         m_chk_emoji_candidates.Checked := m_engine_config.emoji_candidates;
+    if m_chk_reading_hint <> nil then
+        m_chk_reading_hint.Checked := m_engine_config.candidate_reading_hint;
     if m_edit_english_programs <> nil then
         m_edit_english_programs.Text := StringReplace(m_engine_config.english_programs, ',', ', ',
             [rfReplaceAll]);
@@ -5957,6 +5977,7 @@ begin
     next_config.wubi_context_order := m_chk_wubi_context_order.Checked;
     next_config.shuangpin_full_pinyin := m_chk_shuangpin_full_pinyin.Checked;
     next_config.emoji_candidates := m_chk_emoji_candidates.Checked;
+    next_config.candidate_reading_hint := m_chk_reading_hint.Checked;
     next_config.english_programs := nc_normalize_program_list(m_edit_english_programs.Text);
     next_config.remember_program_mode := m_chk_remember_program_mode.Checked;
     next_config.tab_memory := m_chk_tab_memory.Checked;

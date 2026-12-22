@@ -94,6 +94,7 @@ type
         procedure ensure_candidate_window;
         procedure update_window_debug_context;
         function candidate_code_hint: TFunc<string, string>;
+        function candidate_reading_hint: TFunc<TncCandidate, string>;
         procedure handle_remove_user_candidate(const candidate_index: Integer);
         procedure handle_candidate_context_menu;
         function handle_prepare_candidate(const page_index, candidate_index: Integer;
@@ -969,6 +970,21 @@ begin
         end;
 end;
 
+function TncHostSession.candidate_reading_hint: TFunc<TncCandidate, string>;
+var
+    engine: TncEngine;
+begin
+    // The pinyin of a rare Wubi character or a fuzzy match, where it is on.
+    Result := nil;
+    if (m_engine = nil) or (not m_engine.config.candidate_reading_hint) then Exit;
+    engine := m_engine;
+    Result :=
+        function(candidate: TncCandidate): string
+        begin
+            Result := engine.candidate_reading_hint(candidate);
+        end;
+end;
+
 procedure TncHostSession.update_window_debug_context;
 begin
     // Debug mode shows the text before the input that ranked the candidates.
@@ -1350,7 +1366,7 @@ begin
             m_engine.config.debug_mode, m_engine.config.pinyin_input_scheme,
             m_candidate_pages, m_candidate_selection_generation, m_quick_input_active,
             m_candidate_selection_keys, m_raw_input_candidate, m_raw_input_selected,
-            candidate_code_hint(), preedit_caret);
+            candidate_code_hint(), preedit_caret, candidate_reading_hint());
         m_last_candidate_debug_mode := m_engine.config.debug_mode;
     end;
     if (candidate_generation = m_candidate_generation) and (preedit_caret = m_preedit_caret) then
@@ -1406,7 +1422,7 @@ begin
             m_engine.config.debug_mode, m_engine.config.pinyin_input_scheme,
             m_candidate_pages, m_candidate_selection_generation, m_quick_input_active,
             m_candidate_selection_keys, m_raw_input_candidate, m_raw_input_selected,
-            candidate_code_hint(), preedit_caret);
+            candidate_code_hint(), preedit_caret, candidate_reading_hint());
         m_last_candidate_debug_mode := m_engine.config.debug_mode;
     end;
 
