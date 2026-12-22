@@ -27,6 +27,7 @@ uses
     nc_dpi_scale,
     nc_version_info,
     nc_config,
+    nc_program_mode,
     nc_custom_phrases,
     nc_candidate_theme,
     nc_candidate_window,
@@ -245,6 +246,8 @@ type
         m_combo_punctuation_mode: TComboBox;
         m_chk_decimal_period_after_digit: TncModernCheckBox;
         m_edit_punctuation_ascii_symbols: TEdit;
+        m_edit_english_programs: TEdit;
+        m_chk_remember_program_mode: TncModernCheckBox;
         m_btn_punctuation_markdown: TncModernButton;
         m_btn_punctuation_standard: TncModernButton;
         m_chk_full_width_mode: TncModernCheckBox;
@@ -611,6 +614,15 @@ resourcestring
     SCheckFullWidthMode = '使用全角输入';
     SCheckAutoEnglish = '识别英文单词，空格直接上屏';
     SAutoEnglishHint = '全拼、半角输入时生效；中文候选的数字编号保持不变。';
+    SGroupPrograms = '按程序切换';
+    SLabelEnglishPrograms = '英文程序';
+    SEnglishProgramsEmpty = '留空则不按程序切换';
+    SEnglishProgramsHint = '程序的文件名，用逗号分隔；Windows 终端是 windowsterminal.exe。';
+    SEnglishProgramsNote = '进入这些程序时切换到英文，离开时恢复。' +
+        '命令提示符和 PowerShell 的窗口是 conhost.exe。';
+    SCheckRememberProgramMode = '每个程序分别记住中/英文';
+    SRememberProgramModeHint = '离开一个程序时记住它的中英文状态，回到它时恢复（言泉运行期间有效）；' +
+        '没有记住的程序，列表中的用英文，其他程序用共同的状态。';
     SCheckEmojiCandidates = '候选中显示 Emoji 表情';
     SEmojiCandidatesHint = '有对应表情（emoji）的词，后面跟着显示表情，每页最多两个；' +
         '选中表情只上屏表情本身。';
@@ -2520,6 +2532,7 @@ begin
     update_check_box_metrics(m_chk_shuangpin_full_pinyin);
     update_check_box_metrics(m_chk_tab_memory);
     update_check_box_metrics(m_chk_emoji_candidates);
+    update_check_box_metrics(m_chk_remember_program_mode);
     update_check_box_metrics(m_chk_decimal_period_after_digit);
     update_check_box_metrics(m_chk_fuzzy_pinyin_enabled);
     for fuzzy_rule := Low(TncFuzzyPinyinRule) to
@@ -2790,6 +2803,8 @@ var
     top: Integer;
     input_group: TPanel;
     punctuation_group: TPanel;
+    programs_group: TPanel;
+    note: TLabel;
 begin
     input_group := create_section_group(Self, m_scroll_general, SGroupDefaultBehavior,
         scale_ui(c_first_section_top), 200);
@@ -2910,6 +2925,35 @@ begin
         top, SButtonPunctuationStandard, on_punctuation_standard_click);
     m_btn_punctuation_standard.Name := 'PunctuationStandardPreset';
     fit_section_height(punctuation_group, m_btn_punctuation_standard);
+
+    // The mode by program (nc_program_mode).
+    programs_group := create_section_group(Self, m_scroll_general, SGroupPrograms,
+        punctuation_group.Top + punctuation_group.Height + scale_ui(c_section_gap), 200);
+    top := scale_ui(c_section_inner_top);
+    create_label(Self, programs_group, SLabelEnglishPrograms, top);
+    m_edit_english_programs := TEdit.Create(Self);
+    m_edit_english_programs.Name := 'EnglishPrograms';
+    m_edit_english_programs.Parent := programs_group;
+    m_edit_english_programs.Top := top;
+    place_in_control_column(m_edit_english_programs, programs_group);
+    m_edit_english_programs.ImeMode := imDisable;
+    m_edit_english_programs.MaxLength := 1024;
+    m_edit_english_programs.TextHint := SEnglishProgramsEmpty;
+    m_edit_english_programs.Hint := SEnglishProgramsHint;
+    m_edit_english_programs.ShowHint := True;
+    m_edit_english_programs.OnChange := mark_dirty;
+    note := create_hint_label(Self, programs_group, SEnglishProgramsNote, scale_ui(c_control_left),
+        top + m_edit_english_programs.Height + scale_ui(6),
+        programs_group.ClientWidth - scale_ui(c_control_left) - scale_ui(c_label_left));
+    note.Name := 'EnglishProgramsNote';
+    note.Anchors := [akLeft, akTop, akRight];
+    m_chk_remember_program_mode := create_check_box(Self, programs_group,
+        note.Top + note.Height + scale_ui(8), SCheckRememberProgramMode, mark_dirty);
+    m_chk_remember_program_mode.Name := 'RememberProgramMode';
+    m_chk_remember_program_mode.Hint := SRememberProgramModeHint;
+    m_chk_remember_program_mode.ShowHint := True;
+    place_in_control_column(m_chk_remember_program_mode, programs_group);
+    fit_section_height(programs_group, m_chk_remember_program_mode);
 end;
 
 procedure TncSettingsForm.add_fuzzy_pinyin_controls;
@@ -5070,6 +5114,9 @@ begin
         m_chk_wubi_context_order.Checked := default_engine_config.wubi_context_order;
         m_chk_shuangpin_full_pinyin.Checked := default_engine_config.shuangpin_full_pinyin;
         m_chk_emoji_candidates.Checked := default_engine_config.emoji_candidates;
+        m_edit_english_programs.Text := StringReplace(default_engine_config.english_programs, ',', ', ',
+            [rfReplaceAll]);
+        m_chk_remember_program_mode.Checked := default_engine_config.remember_program_mode;
         update_scheme_controls;
     end
     else if m_page_control.ActivePage = m_tab_appearance then
@@ -5706,6 +5753,11 @@ begin
         m_chk_shuangpin_full_pinyin.Checked := m_engine_config.shuangpin_full_pinyin;
     if m_chk_emoji_candidates <> nil then
         m_chk_emoji_candidates.Checked := m_engine_config.emoji_candidates;
+    if m_edit_english_programs <> nil then
+        m_edit_english_programs.Text := StringReplace(m_engine_config.english_programs, ',', ', ',
+            [rfReplaceAll]);
+    if m_chk_remember_program_mode <> nil then
+        m_chk_remember_program_mode.Checked := m_engine_config.remember_program_mode;
     update_scheme_controls;
     load_custom_phrase_controls(m_engine_config.custom_phrases);
     if m_chk_show_status_widget <> nil then
@@ -5905,6 +5957,8 @@ begin
     next_config.wubi_context_order := m_chk_wubi_context_order.Checked;
     next_config.shuangpin_full_pinyin := m_chk_shuangpin_full_pinyin.Checked;
     next_config.emoji_candidates := m_chk_emoji_candidates.Checked;
+    next_config.english_programs := nc_normalize_program_list(m_edit_english_programs.Text);
+    next_config.remember_program_mode := m_chk_remember_program_mode.Checked;
     next_config.tab_memory := m_chk_tab_memory.Checked;
     next_config.input_mode_hint := m_chk_input_mode_hint.Checked;
     next_config.punctuation_full_width := m_combo_punctuation_mode.ItemIndex <> 1;

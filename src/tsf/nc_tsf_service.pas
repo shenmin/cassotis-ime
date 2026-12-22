@@ -34,7 +34,8 @@ uses
     nc_ipc_common,
     nc_candidate_click,
     nc_ipc_health,
-    nc_mode_hint_policy;
+    nc_mode_hint_policy,
+    nc_program_mode;
 
 type
     TncTextService = class(TComObject, ITfTextInputProcessor, ITfTextInputProcessorEx,
@@ -96,6 +97,9 @@ type
         m_config_path: string;
         m_loaded_config_write_time: TDateTime;
         m_last_config_check_tick: UInt64;
+        // The next GET_STATE names this program: the keyboard focus entered
+        // it, and the host may switch the mode for it (nc_program_mode).
+        m_report_focus_program: Boolean;
         m_log_config: TncLogConfig;
         m_logger: TncLogger;
         m_last_caret_debug_tick: UInt64;
@@ -2830,7 +2834,15 @@ begin
     end;
 
     m_config_path := get_default_config_path_read_only;
-    load_engine_config(engine_config);
+    // Activated where the keyboard focus is (switched to by Win+Space or the
+    // taskbar): the program has the focus. A thread that starts with the
+    // input method without the focus names nothing.
+    m_report_focus_program := GetFocus <> 0;
+    try
+        load_engine_config(engine_config);
+    finally
+        m_report_focus_program := False;
+    end;
     try
         configure_system_input_mode_icon;
     except
@@ -3023,7 +3035,14 @@ begin
         begin
             // Settings are edited in the tray process. Refresh on focus regain
             // so an already loaded client cannot keep its previous shortcut.
-            reload_config_if_needed(True);
+            // The state is asked with the program's name, before the label
+            // beside the caret asks for the mode.
+            m_report_focus_program := True;
+            try
+                reload_config_if_needed(True);
+            finally
+                m_report_focus_program := False;
+            end;
             schedule_mode_hint(mhr_focus);
         end;
     except
@@ -3658,6 +3677,21 @@ begin
     begin
         clear_rejected_modifier_transition;
     end;
+end;
+
+// The executable of the process the text service runs in, as the program
+// lists name it (nc_normalize_program_name).
+function current_program_name: string;
+var
+    process_path_buffer: array[0..MAX_PATH - 1] of Char;
+    path_length: DWORD;
+    process_path: string;
+begin
+    process_path := '';
+    path_length := GetModuleFileName(0, process_path_buffer, Length(process_path_buffer));
+    if path_length > 0 then
+        SetString(process_path, process_path_buffer, path_length);
+    Result := nc_normalize_program_name(process_path);
 end;
 
 function TncTextService.current_process_is_terminal_compatibility_host: Boolean;
@@ -5473,6 +5507,7 @@ var
     host_full_width_mode: Boolean;
     host_punctuation_full_width: Boolean;
     host_sync_error: DWORD;
+    focus_program: string;
 begin
     host_sync_error := ERROR_SUCCESS;
     config := nc_default_engine_config;
@@ -5506,8 +5541,11 @@ begin
         begin
             config.shortcuts := host_shortcut_config;
         end;
+        focus_program := '';
+        if m_report_focus_program then
+            focus_program := current_program_name;
         if m_ipc_client.get_state(m_session_id, host_input_mode,
-            host_full_width_mode, host_punctuation_full_width) then
+            host_full_width_mode, host_punctuation_full_width, focus_program) then
         begin
             config.input_mode := host_input_mode;
             config.full_width_mode := host_full_width_mode;

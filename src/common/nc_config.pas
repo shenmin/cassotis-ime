@@ -77,7 +77,7 @@ function nc_parse_fuzzy_pinyin_rules_text(
 
 implementation
 
-uses nc_custom_phrases;
+uses nc_custom_phrases, nc_program_mode;
 
 const
     c_config_version = 16;
@@ -953,6 +953,8 @@ begin
     Result.wubi_context_order := True;
     Result.tab_memory := True;
     Result.emoji_candidates := True;
+    Result.english_programs := c_default_english_programs;
+    Result.remember_program_mode := False;
 end;
 
 constructor TncConfigManager.create(const config_path: string;
@@ -1238,6 +1240,14 @@ begin
             'wubi_context_order', True);
         Result.tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
         Result.emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', True);
+        // An empty list is the user's: only a file without the key takes the
+        // terminals.
+        if safe_ini_value_exists(ini, 'programs', 'english') then
+            Result.english_programs := nc_normalize_program_list(
+                safe_ini_read_string(ini, 'programs', 'english', ''))
+        else
+            Result.english_programs := c_default_english_programs;
+        Result.remember_program_mode := safe_ini_read_bool(ini, 'programs', 'remember_mode', False);
         nc_normalize_wubi_mixed_config(Result);
         shortcut_values_valid := True;
         Result.shortcuts := nc_default_shortcut_config;
@@ -1414,6 +1424,8 @@ begin
         ini.WriteBool('input', 'auto_english', config.auto_english);
         ini.WriteString('custom_phrases', 'items',
             nc_custom_phrases_to_json(config.custom_phrases));
+        ini.WriteString('programs', 'english', nc_normalize_program_list(config.english_programs));
+        ini.WriteBool('programs', 'remember_mode', config.remember_program_mode);
         ini.WriteInteger('engine', 'debug', Ord(config.debug_mode));
         candidate_font_name := Trim(config.candidate_font_name);
         if candidate_font_name = '' then

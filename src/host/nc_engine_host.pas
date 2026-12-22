@@ -28,7 +28,8 @@ uses
     nc_char_lm,
     nc_char_lm_host,
     nc_char_lm_traditional,
-    nc_user_word_import;
+    nc_user_word_import,
+    nc_program_mode;
 
 type
     TncEngineHost = class;
@@ -233,6 +234,8 @@ type
         m_last_user_dict_checkpoint_activity_tick: UInt64;
         m_next_session_instance_id: UInt64;
         m_config: TncEngineConfig;
+        // The mode by program (nc_program_mode), under m_lock.
+        m_program_modes: TncProgramModeTracker;
         m_long_local_repair: IncLongLocalRepair;
         m_tab_settler: TncTabSettler;
         // One shared character LM session (loaded on first use). The engine
@@ -294,6 +297,9 @@ type
         function get_last_lookup_perf_info: string;
         function get_state(const session_id: string; out input_mode: TncInputMode; out full_width_mode: Boolean;
             out punctuation_full_width: Boolean): Boolean;
+        // The keyboard focus entered program_name (GET_STATE with a
+        // program): the mode switches for it where the program lists say so.
+        procedure note_focus_program(const session_id, program_name: string);
         function get_shortcut_config(const session_id: string;
             out shortcut_config: TncShortcutConfig): Boolean;
         function get_dictionary_variant(const session_id: string; out dictionary_variant: TncDictionaryVariant): Boolean;
@@ -1850,6 +1856,7 @@ begin
     apply_background_char_lm_variant;
     // Always start a fresh TSF runtime in Chinese mode.
     m_config.input_mode := im_chinese;
+    m_program_modes := TncProgramModeTracker.Create;
     m_last_config_write := get_config_write_time;
     m_last_config_check_tick := GetTickCount64;
     m_maintenance_thread := TncMaintenanceThread.create(Self);
@@ -1879,6 +1886,7 @@ begin
     end;
     FreeAndNil(m_mode_hint_window);
     FreeAndNil(m_tab_settler);
+    FreeAndNil(m_program_modes);
     if m_standby_session <> nil then
     begin
         m_standby_session.Free;
@@ -3479,6 +3487,33 @@ begin
     Result := True;
 end;
 
+procedure TncEngineHost.note_focus_program(const session_id, program_name: string);
+var
+    switch_mode: Boolean;
+    target: TncInputMode;
+    full_width_mode, punctuation_full_width: Boolean;
+    previous_program: string;
+begin
+    if (session_id = '') or (program_name = '') or (m_program_modes = nil) then
+        Exit;
+    reload_config_if_needed;
+    m_lock.Acquire;
+    try
+        previous_program := m_program_modes.current_program;
+        switch_mode := m_program_modes.focus(program_name, m_config.input_mode,
+            m_config.english_programs, m_config.remember_program_mode, target);
+        full_width_mode := m_config.full_width_mode;
+        punctuation_full_width := m_config.punctuation_full_width;
+    finally
+        m_lock.Release;
+    end;
+    if host_log_enabled_for(ll_debug) then
+        host_log_debug(Format('focus_program session=%s program=%s previous=%s switch=%d mode=%d',
+            [session_id, program_name, previous_program, Ord(switch_mode), Ord(target)]));
+    if switch_mode then
+        set_state(session_id, target, full_width_mode, punctuation_full_width, 'program');
+end;
+
 function TncEngineHost.get_shortcut_config(const session_id: string;
     out shortcut_config: TncShortcutConfig): Boolean;
 begin
@@ -4805,6 +4840,9 @@ begin
 
         if SameText(cmd, 'GET_STATE') then
         begin
+            // A third field names the program the keyboard focus entered.
+            if (Length(fields) > 2) and (fields[2] <> '') then
+                m_host.note_focus_program(session_id, decode_ipc_text(fields[2]));
             if m_host.get_state(session_id, input_mode, full_width_mode, punctuation_full_width) then
             begin
                 Result := 'OK'#9 + IntToStr(Ord(input_mode)) + #9 + bool_to_flag(full_width_mode) + #9 +

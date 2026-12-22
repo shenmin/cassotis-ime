@@ -25,7 +25,7 @@ constexpr float kCharLmNoLogp = -1e30f;
 constexpr size_t kCharLmMemoCapacity = 384;
 // Distributions after kept tokens that a handle keeps (one row of the
 // vocabulary each, about 47 KiB).
-constexpr size_t kCharLmMemoRows = 8;
+constexpr size_t kCharLmMemoRows = 16;
 
 // A real ORT cancellation deadline, not merely discarding an already-late result.
 class CharLmDeadline {
@@ -148,7 +148,8 @@ struct CharLmMemo {
     // The keys and values of the newest nodes (those from keys.count() on) are
     // not copied into `keys` when their run ends: they wait in the run's
     // outputs. The next call settles them: it takes over the ones it uses and
-    // forgets the others, so a call that nothing follows up on costs no copy.
+    // those whose distribution is kept, and forgets the others, so a call that
+    // nothing follows up on costs no copy.
     std::vector<Ort::Value> waiting;
     size_t waiting_rows{};            // tokens of that run
     std::vector<size_t> waiting_row;  // the run's row of node keys.count() + k
@@ -217,10 +218,22 @@ struct CharLmMemo {
             children.emplace(ChildKey(nodes[i].parent, nodes[i].token), static_cast<int32_t>(i));
     }
 
-    // Brings the waiting nodes that `used` marks into `keys` and forgets the
-    // other waiting nodes (a node's ancestors are marked with it).
-    void Settle(const std::vector<uint8_t>& used) {
+    // Brings the waiting nodes that `used` marks, and those with a kept row,
+    // into `keys` and forgets the other waiting nodes (a node's ancestors are
+    // marked with it).
+    void Settle(std::vector<uint8_t> used) {
         const size_t settled = keys.count();
+        // A waiting node whose distribution is kept stays, with its waiting
+        // ancestors: a later call that asks for its next characters (the next
+        // key's hint going on from the same text) finds both. Forgotten, the
+        // row went with it and the node ran again.
+        used.resize(nodes.size(), 0);
+        for (const auto& row : rows) {
+            if (row.node < static_cast<int32_t>(settled) || static_cast<size_t>(row.node) >= nodes.size()) continue;
+            for (int32_t node = row.node; node >= static_cast<int32_t>(settled) && !used[static_cast<size_t>(node)];
+                 node = nodes[static_cast<size_t>(node)].parent)
+                used[static_cast<size_t>(node)] = 1;
+        }
         std::vector<size_t> taken;
         std::vector<int32_t> renumbered(nodes.size(), -1);
         std::vector<Node> remaining(nodes.begin(), nodes.begin() + static_cast<std::ptrdiff_t>(settled));

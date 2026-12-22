@@ -325,6 +325,12 @@ type
         // Emoji after the words that have one (nc_emoji): two on a page at
         // most.
         emoji_candidates: Boolean;
+        // Programs that get English when they take the focus, the mode before
+        // them coming back when it leaves (nc_program_mode; `[programs]
+        // english`, names separated by commas), and whether each program keeps
+        // its own mode (`[programs] remember_mode`).
+        english_programs: string;
+        remember_program_mode: Boolean;
     end;
 
 implementation

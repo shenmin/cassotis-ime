@@ -14,6 +14,8 @@ After `v2.2.0`, a second correction reads every case word by its meaning in its 
 
 After `v2.10.0`, a third correction reads 一行 by its meaning: 一行人, a party, is `yixing`, and a line, as in 每一行, is `yihang`. Five long-sentence cases and four short-word cases change, and the contested subset keeps its 11,685 cases. `v2.10.0` and earlier versions were measured before it.
 
+After `v2.12.0`, a fourth correction types the erhua 儿 as `er`, as standard Pinyin writes it (那会儿 as `nahuier`), instead of the bare `r` with which the lexicon keys erhua words (`nahuir`): 19 long-sentence cases, which the long completion benchmark reuses, and one document-replay case change. `v2.12.0` and earlier versions were measured before it.
+
 ## Shared Accuracy Equivalence Rule
 
 The following rule applies to visible-candidate accuracy metrics in the long-sentence and short-word context suites, including `Top1`, `Top2`, other reported `TopN` values, and the short-word `Contested` metrics. Starting with `v1.30.0`, it also applies to the Long-sentence One-key Completion Benchmark-16300 hit, whole-sentence hit, and visible-prefix metrics:

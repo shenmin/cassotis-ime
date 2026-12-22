@@ -450,7 +450,15 @@ var
         char_logp: TArray<TArray<Double>>;
         page: string;
         n, idx, at, budget, saved: Integer;
-        prior, total, weight, score, top, longer_bonus: Double;
+        prior, total, weight, score, top, longer_bonus, longer_top: Double;
+        reading_texts, longer_texts, asked_texts: TArray<string>;
+        reading_page, longer_page: string;
+        asked: TArray<Integer>;
+        asked_logp: TArray<Single>;
+        longer_text_logp: TArray<Double>;
+        longer_char_logp: TArray<TArray<Double>>;
+        have_longer: Boolean;
+        ok_next: Boolean;
 
         procedure collect(const count: Integer; const page_text: string);
         var
@@ -523,41 +531,23 @@ var
             collect(n, task.request.top1_text);
             if Length(texts) = 0 then
                 Exit;
+            reading_texts := texts;
+            reading_page := page;
             budget := 2 + nc_char_lm_code_point_count(task.request.context_text);
-            SetLength(next_texts, Length(texts));
-            for idx := 0 to High(texts) do
-            begin
-                next_texts[idx] := idx;
-                Inc(budget, nc_char_lm_code_point_count(texts[idx]));
-            end;
-            if (next_model.score_texts_next(task.request.context_text, texts, Length(texts), budget,
-                next_texts, 1, logp, next_chars, next_logp) < Length(texts)) or
-                (Length(logp) < Length(texts)) or (Length(next_chars) < Length(texts)) or
-                (Length(next_logp) < Length(texts)) then
-                Exit;
-            for idx := 0 to High(texts) do
-            begin
-                weight := logp[idx];
-                if texts[idx] = page then
-                    weight := weight + prior;
-                total := log_add(total, weight);
-                if next_chars[idx] = '' then
-                    Continue;
-                score := weight + next_logp[idx];
-                if score > top then
-                begin
-                    top := score;
-                    answer.base_text := texts[idx];
-                    answer.suffix_text := next_chars[idx];
-                    answer.suffix_pinyin_path := '';
-                    answer.partial := False;
-                    answer.lm_next := True;
-                end;
-            end;
+            for idx := 0 to High(reading_texts) do
+                Inc(budget, nc_char_lm_code_point_count(reading_texts[idx]));
+            // The last syllable's letters may go on: the characters of the
+            // longer syllables after the readings of those before it, weighed
+            // first. Their rows are kept from the key before, and a reading
+            // whose own weight lies below the best of them can be the answer
+            // with no character after it, so its next character is not asked.
+            have_longer := False;
+            longer_top := c_nothing;
+            longer_bonus := 0.0;
+            SetLength(longer_texts, 0);
+            longer_page := '';
             if task.request.partial_is_syllable then
             begin
-                // The last syllable's letters may go on: the characters of
-                // the longer syllables after the readings of those before it.
                 SetLength(longer_chars, 0);
                 SetLength(longer_syllables, 0);
                 for at := 0 to High(task.request.partial_chars) do
@@ -574,33 +564,96 @@ var
                     texts := [''];
                     page := '';
                 end;
+                longer_texts := texts;
+                longer_page := page;
                 longer_bonus := Ln(nc_char_lm_tab_rule('read_longer', 1.0));
-                if (Length(longer_chars) > 0) and (Length(texts) > 0) and
-                    nc_char_lm_query_after(char_lm, task.request.context_text, texts, longer_chars,
-                    text_logp, char_logp) then
-                    for idx := 0 to High(texts) do
+                have_longer := (Length(longer_chars) > 0) and (Length(longer_texts) > 0) and
+                    nc_char_lm_query_after(char_lm, task.request.context_text, longer_texts, longer_chars,
+                    longer_text_logp, longer_char_logp);
+                if have_longer then
+                    for idx := 0 to High(longer_texts) do
                     begin
-                        weight := text_logp[idx];
-                        if (page <> '') and (texts[idx] = page) then
+                        weight := longer_text_logp[idx];
+                        if (longer_page <> '') and (longer_texts[idx] = longer_page) then
                             weight := weight + prior;
                         for at := 0 to High(longer_chars) do
-                        begin
-                            if char_logp[idx][at] <= c_char_lm_no_logp / 2 then
-                                Continue;
-                            score := weight + char_logp[idx][at];
-                            total := log_add(total, score);
-                            if score + longer_bonus > top then
-                            begin
-                                top := score + longer_bonus;
-                                answer.base_text := texts[idx];
-                                answer.suffix_text := longer_chars[at];
-                                answer.suffix_pinyin_path := longer_syllables[at];
-                                answer.partial := True;
-                                answer.lm_next := False;
-                            end;
-                        end;
+                            if (longer_char_logp[idx][at] > c_char_lm_no_logp / 2) and
+                                (weight + longer_char_logp[idx][at] + longer_bonus > longer_top) then
+                                longer_top := weight + longer_char_logp[idx][at] + longer_bonus;
                     end;
             end;
+            // The readings' own weights, then the next character of those that
+            // can still lead: the same bits as one call for them all.
+            ok_next := (char_lm.score_texts(task.request.context_text, reading_texts, Length(reading_texts),
+                budget, logp) >= Length(reading_texts)) and (Length(logp) >= Length(reading_texts));
+            if ok_next then
+            begin
+                SetLength(asked, Length(reading_texts));
+                SetLength(asked_texts, 0);
+                SetLength(next_texts, 0);
+                for idx := 0 to High(reading_texts) do
+                begin
+                    weight := logp[idx];
+                    if reading_texts[idx] = reading_page then
+                        weight := weight + prior;
+                    asked[idx] := -1;
+                    if weight >= longer_top then
+                    begin
+                        asked[idx] := Length(asked_texts);
+                        next_texts := next_texts + [Length(asked_texts)];
+                        asked_texts := asked_texts + [reading_texts[idx]];
+                    end;
+                end;
+                if Length(asked_texts) > 0 then
+                    ok_next := (next_model.score_texts_next(task.request.context_text, asked_texts,
+                        Length(asked_texts), budget, next_texts, 1, asked_logp, next_chars,
+                        next_logp) >= Length(asked_texts)) and (Length(next_chars) >= Length(asked_texts)) and
+                        (Length(next_logp) >= Length(asked_texts));
+            end;
+            if not ok_next then
+                Exit;
+            for idx := 0 to High(reading_texts) do
+            begin
+                weight := logp[idx];
+                if reading_texts[idx] = reading_page then
+                    weight := weight + prior;
+                total := log_add(total, weight);
+                if (asked[idx] < 0) or (next_chars[asked[idx]] = '') then
+                    Continue;
+                score := weight + next_logp[asked[idx]];
+                if score > top then
+                begin
+                    top := score;
+                    answer.base_text := reading_texts[idx];
+                    answer.suffix_text := next_chars[asked[idx]];
+                    answer.suffix_pinyin_path := '';
+                    answer.partial := False;
+                    answer.lm_next := True;
+                end;
+            end;
+            if have_longer then
+                for idx := 0 to High(longer_texts) do
+                begin
+                    weight := longer_text_logp[idx];
+                    if (longer_page <> '') and (longer_texts[idx] = longer_page) then
+                        weight := weight + prior;
+                    for at := 0 to High(longer_chars) do
+                    begin
+                        if longer_char_logp[idx][at] <= c_char_lm_no_logp / 2 then
+                            Continue;
+                        score := weight + longer_char_logp[idx][at];
+                        total := log_add(total, score);
+                        if score + longer_bonus > top then
+                        begin
+                            top := score + longer_bonus;
+                            answer.base_text := longer_texts[idx];
+                            answer.suffix_text := longer_chars[at];
+                            answer.suffix_pinyin_path := longer_syllables[at];
+                            answer.partial := True;
+                            answer.lm_next := False;
+                        end;
+                    end;
+                end;
         end;
         if (top <= c_nothing / 2) or (answer.suffix_text = '') then
             Exit;

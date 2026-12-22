@@ -58,8 +58,10 @@ type
             const selection_token: Cardinal = 0;
             const candidate_click: Boolean = False;
             const punctuation_preceding_char: Integer = -1): Boolean;
+        // With a program (the executable's file name), the focus entered it:
+        // the host may switch the mode for it first (nc_program_mode).
         function get_state(const session_id: string; out input_mode: TncInputMode; out full_width_mode: Boolean;
-            out punctuation_full_width: Boolean): Boolean;
+            out punctuation_full_width: Boolean; const program_name: string = ''): Boolean;
         function get_shortcut_config(const session_id: string;
             out shortcut_config: TncShortcutConfig): Boolean;
         function get_dictionary_variant(const session_id: string; out dictionary_variant: TncDictionaryVariant): Boolean;
@@ -668,7 +670,7 @@ begin
 end;
 
 function TncIpcClient.get_state(const session_id: string; out input_mode: TncInputMode; out full_width_mode: Boolean;
-    out punctuation_full_width: Boolean): Boolean;
+    out punctuation_full_width: Boolean; const program_name: string): Boolean;
 var
     request_text: string;
     response_text: string;
@@ -680,6 +682,9 @@ begin
     punctuation_full_width := False;
 
     request_text := 'GET_STATE'#9 + session_id;
+    // An older host reads the session alone and answers as before.
+    if program_name <> '' then
+        request_text := request_text + #9 + encode_ipc_text(program_name);
     if not call_pipe(request_text, response_text) then
     begin
         Result := False;

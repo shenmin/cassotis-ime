@@ -38986,6 +38986,31 @@ var
             'r', 'z', 'c', 's', 'y', 'w']);
     end;
 
+    // An "r" token right after a syllable that does not end in r itself and
+    // before a consonant, in an input of six syllables or more with it: the
+    // erhua er (a character of its own) typed as the dictionary keys it
+    // (dianr, huir), not an initial (is_full_pinyin_key and
+    // get_effective_compact_pinyin_syllables read it so as well). No syllable
+    // begins with r and a consonant; an r the input ends with, or one before
+    // a vowel, may be the initial of a syllable still being typed (xian r on
+    // the way to xianran, wen r o on the way to wenrou) and stays one.
+    function is_erhua_r_token_local(const parts: TncPinyinParseResult;
+        const idx: Integer): Boolean;
+    var
+        before: string;
+    begin
+        Result := False;
+        if (Length(parts) < 6) or (idx <= 0) or (idx >= High(parts)) or
+            (LowerCase(parts[idx].text) <> 'r') or (parts[idx + 1].text = '') or
+            CharInSet(LowerCase(parts[idx + 1].text)[1], ['a', 'e', 'i', 'o', 'u', 'v']) then
+        begin
+            Exit;
+        end;
+        before := LowerCase(parts[idx - 1].text);
+        Result := (before <> '') and (before[Length(before)] <> 'r') and
+            nc_is_canonical_pinyin_syllable(before);
+    end;
+
     function detect_internal_dangling_initial(const text: string): Boolean;
     var
         parser: TncPinyinParser;
@@ -39027,10 +39052,14 @@ var
 
         // Pattern like "cha + g + n" usually means malformed/typo input.
         // In this case segment fusion is often noisy and should not override
-        // direct lookup/typo recovery results.
+        // direct lookup/typo recovery results. An r right after a syllable
+        // of a long input (dian r dian r pao, ban hui r jing) is the erhua
+        // er, which the dictionary keys so, not an initial left without its
+        // final.
         for idx := 0 to High(parts) - 1 do
         begin
-            if is_single_initial_token_local(parts[idx].text) then
+            if is_single_initial_token_local(parts[idx].text) and
+                (not is_erhua_r_token_local(parts, idx)) then
             begin
                 Result := True;
                 Exit;
@@ -150802,7 +150831,22 @@ begin
     reconstructed := '';
     for idx := 0 to High(syllables) do
     begin
-        if not is_valid_pinyin_syllable(syllables[idx].text) then
+        // The erhua r right after a syllable and before a consonant, in an
+        // input of six syllables or more with it, which the long decoder
+        // reads (dian r dian r pao); the dictionary keys the erhua so. An r
+        // the input ends with, or one before a vowel, may be the initial of a
+        // syllable still being typed (xian r on the way to xianran, wen r o
+        // to wenrou), and in a shorter input the r may be an initial being
+        // typed (ta r on the way to taren) or one that abbreviates a syllable
+        // (niu r mian for niuroumian): those stay out.
+        if (not is_valid_pinyin_syllable(syllables[idx].text)) and
+            not ((idx > 0) and (idx < High(syllables)) and (Length(syllables) >= 6) and
+            (syllables[idx + 1].text <> '') and
+            not CharInSet(LowerCase(syllables[idx + 1].text)[1], ['a', 'e', 'i', 'o', 'u', 'v']) and
+            SameText(syllables[idx].text, 'r') and
+            is_valid_pinyin_syllable(syllables[idx - 1].text) and
+            nc_is_canonical_pinyin_syllable(LowerCase(syllables[idx - 1].text)) and
+            (LowerCase(Copy(syllables[idx - 1].text, Length(syllables[idx - 1].text), 1)) <> 'r')) then
         begin
             Result := False;
             if m_full_pinyin_key_cache <> nil then
@@ -151176,6 +151220,28 @@ begin
         end;
 
         nc_merge_abbreviated_retroflex_initials(syllables);
+        // The erhua r right after a syllable and before a consonant, in an
+        // input of six syllables or more with it (dian r dian r pao, as
+        // is_full_pinyin_key takes it), is the syllable er: read as the
+        // initial r it stood for any r syllable (dianran for dian r, rijing
+        // for r jing), and the long decoder never wrote the erhua character
+        // there. Its start and length stay the typed r's, and a partial's
+        // comment, written with er, is mapped back to the keys when it is
+        // chosen (get_display_remaining_pinyin_for_partial). An r the input
+        // ends with, or one before a vowel, stays an initial being typed
+        // (xian r on the way to xianran, wen r o to wenrou).
+        for idx := 1 to High(syllables) - 1 do
+        begin
+            if (Length(syllables) >= 6) and
+                SameText(syllables[idx].text, 'r') and
+                (syllables[idx + 1].text <> '') and
+                not CharInSet(LowerCase(syllables[idx + 1].text)[1], ['a', 'e', 'i', 'o', 'u', 'v']) and
+                nc_is_canonical_pinyin_syllable(LowerCase(syllables[idx - 1].text)) and
+                (LowerCase(Copy(syllables[idx - 1].text, Length(syllables[idx - 1].text), 1)) <> 'r') then
+            begin
+                syllables[idx].text := 'er';
+            end;
+        end;
         Result := syllables;
         apply_dictionary_supported_ng_boundary_shift_local(Result);
         // Explicit apostrophe input must preserve the user's syllable boundary.
@@ -159208,6 +159274,32 @@ var
 
         consumed_units := get_candidate_text_unit_count(Trim(selected_text));
         composition_key := normalize_pinyin_text(m_composition_text);
+        // A comment that reads an erhua r as er (get_effective_compact_
+        // pinyin_syllables): the rest of the input is the keys typed.
+        if (not is_shuangpin_input) and (composition_key <> '') and
+            (Pos('''', composition_key) <= 0) then
+        begin
+            display_syllables := get_effective_compact_pinyin_syllables(composition_key);
+            suffix_text := '';
+            for candidate_idx := High(display_syllables) downto 0 do
+            begin
+                suffix_text := display_syllables[candidate_idx].text + suffix_text;
+                if Length(suffix_text) > Length(normalized_remaining) then
+                begin
+                    Break;
+                end;
+                if SameText(suffix_text, normalized_remaining) then
+                begin
+                    aligned_tail := Copy(composition_key,
+                        display_syllables[candidate_idx].start_index + 1, MaxInt);
+                    if not SameText(aligned_tail, suffix_text) then
+                    begin
+                        Exit(aligned_tail);
+                    end;
+                    Break;
+                end;
+            end;
+        end;
         if (not is_shuangpin_input) and
             (Pos('''', m_composition_display_text) <= 0) and
             (composition_key <> '') and (consumed_units > 0) then
