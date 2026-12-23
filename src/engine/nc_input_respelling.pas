@@ -106,8 +106,15 @@ function nc_single_edit_corrections(const letters: string;
 // swapped), the typed letters up to that place on the alignment. A typed
 // letter the respelling dropped right there stays with the rest. -1 where the
 // place takes no letter or every letter of the keys.
+// boundary_swapped: two typed letters swapped across the place (youysa for
+// youya|shuo): the result then counts the letters up to the second of the
+// pair, which the prefix takes, and the first goes with the rest, as
+// nc_try_split_pinyin_input splits such keys. Without the out parameter such a
+// place gives -1.
 function nc_respelled_letters_typed(const typed, respelled: string;
-    const respelled_letters: Integer): Integer;
+    const respelled_letters: Integer; out boundary_swapped: Boolean): Integer; overload;
+function nc_respelled_letters_typed(const typed, respelled: string;
+    const respelled_letters: Integer): Integer; overload;
 
 implementation
 
@@ -285,12 +292,22 @@ end;
 function nc_respelled_letters_typed(const typed, respelled: string;
     const respelled_letters: Integer): Integer;
 var
+    swapped: Boolean;
+begin
+    Result := nc_respelled_letters_typed(typed, respelled, respelled_letters, swapped);
+    if swapped then Result := -1;
+end;
+
+function nc_respelled_letters_typed(const typed, respelled: string;
+    const respelled_letters: Integer; out boundary_swapped: Boolean): Integer;
+var
     t, r: string;
     cost: array of array of Integer;
     i, j, n, m, best: Integer;
     ch: Char;
 begin
     Result := -1;
+    boundary_swapped := False;
     t := '';
     for ch in LowerCase(typed) do
         if ch <> '''' then t := t + ch;
@@ -329,7 +346,13 @@ begin
         else if (i > 1) and (j > 1) and (t[i] = r[j - 1]) and (t[i - 1] = r[j]) and
             (cost[i][j] = cost[i - 2][j - 2] + 1) then
         begin
-            if j - 2 < respelled_letters then Exit;
+            if j - 2 < respelled_letters then
+            begin
+                // The pair lies across the place: the prefix ends with the
+                // second key typed, the rest begins with the first.
+                boundary_swapped := True;
+                Exit(i);
+            end;
             Dec(i, 2);
             Dec(j, 2);
         end

@@ -158414,11 +158414,18 @@ var
     remaining_segment: TncConfirmedSegment;
 
     // Puts the keys of a segment back in front of the rest, the transposed
-    // pair in the order it was typed.
+    // pair in the order it was typed. A respelling's separator after the
+    // prefix (xi' of xain, read xi'an) goes: no key stood between the two.
     function restored(const keys, rest: string): string;
+    var
+        head: string;
     begin
-        if segment.boundary_swapped and (keys <> '') and (rest <> '') then
-            Result := Copy(keys, 1, Length(keys) - 1) + rest[1] + keys[Length(keys)] +
+        head := keys;
+        if segment.boundary_swapped then
+            while (head <> '') and (head[Length(head)] = '''') do
+                SetLength(head, Length(head) - 1);
+        if segment.boundary_swapped and (head <> '') and (rest <> '') then
+            Result := Copy(head, 1, Length(head) - 1) + rest[1] + head[Length(head)] +
                 Copy(rest, 2, MaxInt)
         else
             Result := keys + rest;
@@ -158506,18 +158513,45 @@ var
     // by the fuzzy rules) are not its pinyin: the prefix takes the keys its
     // respelled syllables stand for (nc_respelled_letters_typed), a separator
     // right after them with it, and the rest keeps the keys typed after them.
+    // Two keys swapped across the boundary (youysa of 优雅|说) split as
+    // nc_try_split_pinyin_input splits them: the prefix ends with the second
+    // key of the pair, the rest begins with the first, and Backspace puts the
+    // pair back in the order typed (swapped).
     function split_respelled_keys(const keys, prefix: string;
-        out consumed, rest: string): Boolean;
+        out consumed, rest: string; out swapped: Boolean): Boolean;
     var
-        letters, wanted, at: Integer;
+        letters, wanted, at, first_key, second_key: Integer;
         ch: Char;
     begin
         Result := False;
         letters := 0;
         for ch in prefix do
             if ch <> '''' then Inc(letters);
-        wanted := nc_respelled_letters_typed(keys, m_composition_text, letters);
+        wanted := nc_respelled_letters_typed(keys, m_composition_text, letters,
+            swapped);
         if wanted <= 0 then Exit;
+        if swapped then
+        begin
+            first_key := 0;
+            second_key := 0;
+            letters := 0;
+            for at := 1 to Length(keys) do
+                if keys[at] <> '''' then
+                begin
+                    Inc(letters);
+                    if letters = wanted - 1 then first_key := at
+                    else if letters = wanted then
+                    begin
+                        second_key := at;
+                        Break;
+                    end;
+                end;
+            // A separator between the two keys: no such pair.
+            if (first_key <= 0) or (second_key <> first_key + 1) then Exit;
+            consumed := Copy(keys, 1, first_key - 1) + keys[second_key];
+            rest := keys[first_key] + Copy(keys, second_key + 1, MaxInt);
+            Exit(True);
+        end;
         at := 1;
         while (at <= Length(keys)) and (wanted > 0) do
         begin
@@ -158666,7 +158700,10 @@ begin
     else if respelled then
     begin
         if not split_respelled_keys(full_input_code, original_prefix_pinyin,
-            prefix_input_code, effective_remaining_input_code) then Exit;
+            prefix_input_code, effective_remaining_input_code,
+            display_boundary_swapped) then Exit;
+        // The segment remembers the pair, which its pinyin does not show.
+        boundary_swapped := boundary_swapped or display_boundary_swapped;
     end
     else if not nc_try_split_pinyin_input(full_input_code, m_last_lookup_key,
         remaining_pinyin, prefix_input_code, effective_remaining_input_code,
