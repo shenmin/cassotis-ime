@@ -100,6 +100,14 @@ function nc_letters_read_up_to(const letters: string): Integer;
 // already do.
 function nc_single_edit_corrections(const letters: string;
     const window: Integer): TArray<string>;
+// The letters typed that a respelling's first respelled_letters letters stand
+// for: the keys and the respelling (apostrophes left out) aligned by the
+// fewest edits (a letter kept, replaced, put in or left out, or two letters
+// swapped), the typed letters up to that place on the alignment. A typed
+// letter the respelling dropped right there stays with the rest. -1 where the
+// place takes no letter or every letter of the keys.
+function nc_respelled_letters_typed(const typed, respelled: string;
+    const respelled_letters: Integer): Integer;
 
 implementation
 
@@ -272,6 +280,72 @@ begin
         list.Free;
         seen.Free;
     end;
+end;
+
+function nc_respelled_letters_typed(const typed, respelled: string;
+    const respelled_letters: Integer): Integer;
+var
+    t, r: string;
+    cost: array of array of Integer;
+    i, j, n, m, best: Integer;
+    ch: Char;
+begin
+    Result := -1;
+    t := '';
+    for ch in LowerCase(typed) do
+        if ch <> '''' then t := t + ch;
+    r := '';
+    for ch in LowerCase(respelled) do
+        if ch <> '''' then r := r + ch;
+    n := Length(t);
+    m := Length(r);
+    if (respelled_letters <= 0) or (respelled_letters >= m) or (n = 0) then Exit;
+    // cost[i][j]: the fewest edits from the first i typed letters to the
+    // first j respelled ones.
+    SetLength(cost, n + 1, m + 1);
+    for i := 0 to n do cost[i][0] := i;
+    for j := 0 to m do cost[0][j] := j;
+    for i := 1 to n do
+        for j := 1 to m do
+        begin
+            best := cost[i - 1][j - 1] + Ord(t[i] <> r[j]);
+            best := Min(best, cost[i - 1][j] + 1);
+            best := Min(best, cost[i][j - 1] + 1);
+            if (i > 1) and (j > 1) and (t[i] = r[j - 1]) and (t[i - 1] = r[j]) then
+                best := Min(best, cost[i - 2][j - 2] + 1);
+            cost[i][j] := best;
+        end;
+    // Back along one alignment of the fewest edits, keeping and replacing
+    // letters first, until the respelling's place is reached.
+    i := n;
+    j := m;
+    while j > respelled_letters do
+    begin
+        if (i > 0) and (cost[i][j] = cost[i - 1][j - 1] + Ord(t[i] <> r[j])) then
+        begin
+            Dec(i);
+            Dec(j);
+        end
+        else if (i > 1) and (j > 1) and (t[i] = r[j - 1]) and (t[i - 1] = r[j]) and
+            (cost[i][j] = cost[i - 2][j - 2] + 1) then
+        begin
+            if j - 2 < respelled_letters then Exit;
+            Dec(i, 2);
+            Dec(j, 2);
+        end
+        else if cost[i][j] = cost[i][j - 1] + 1 then
+            Dec(j)
+        else
+            Dec(i);
+    end;
+    // Typed letters the respelling left out just before the place go with the
+    // rest of the keys, where the alignment has nothing else to do there.
+    while (i > 0) and (j > 0) and (cost[i][j] = cost[i - 1][j] + 1) and
+        (cost[i][j] <> cost[i - 1][j - 1] + Ord(t[i] <> r[j])) and
+        (cost[i][j] <> cost[i][j - 1] + 1) do
+        Dec(i);
+    if (i <= 0) or (i >= n) then Exit;
+    Result := i;
 end;
 
 function syllable_options(const syllable: string;

@@ -158500,6 +158500,37 @@ var
     prev_left_context: string;
     canonical_prefix_pinyin: string;
     literal_composition_choice: Boolean;
+    respelled: Boolean;
+
+    // The keys of a respelled composition (a typo undone, syllables respelled
+    // by the fuzzy rules) are not its pinyin: the prefix takes the keys its
+    // respelled syllables stand for (nc_respelled_letters_typed), a separator
+    // right after them with it, and the rest keeps the keys typed after them.
+    function split_respelled_keys(const keys, prefix: string;
+        out consumed, rest: string): Boolean;
+    var
+        letters, wanted, at: Integer;
+        ch: Char;
+    begin
+        Result := False;
+        letters := 0;
+        for ch in prefix do
+            if ch <> '''' then Inc(letters);
+        wanted := nc_respelled_letters_typed(keys, m_composition_text, letters);
+        if wanted <= 0 then Exit;
+        at := 1;
+        while (at <= Length(keys)) and (wanted > 0) do
+        begin
+            if keys[at] <> '''' then Dec(wanted);
+            Inc(at);
+        end;
+        while (at <= Length(keys)) and (keys[at] = '''') do
+            Inc(at);
+        if at > Length(keys) then Exit;
+        consumed := Copy(keys, 1, at - 1);
+        rest := Copy(keys, at, MaxInt);
+        Result := True;
+    end;
 
     procedure record_query_path_prefixes(const tail_full_path: string; const final_query: string);
     var
@@ -158605,6 +158636,9 @@ begin
         Exit;
     end;
 
+    respelled := (m_respelled_from <> '') and (not is_shuangpin_input) and
+        (m_composition_display_text <> '') and
+        (LowerCase(m_composition_display_text) <> m_composition_text);
     // Candidate comments may use a typo-corrected lookup key. Consume only
     // the corresponding original keys, never replace the unselected tail.
     if not nc_try_split_pinyin_input(m_composition_text, m_last_lookup_key,
@@ -158628,6 +158662,11 @@ begin
             MaxInt), effective_remaining_input_code)) then Exit;
         prefix_input_code := Copy(full_input_code, 1,
             Length(full_input_code) - Length(effective_remaining_input_code));
+    end
+    else if respelled then
+    begin
+        if not split_respelled_keys(full_input_code, original_prefix_pinyin,
+            prefix_input_code, effective_remaining_input_code) then Exit;
     end
     else if not nc_try_split_pinyin_input(full_input_code, m_last_lookup_key,
         remaining_pinyin, prefix_input_code, effective_remaining_input_code,
@@ -158725,6 +158764,11 @@ begin
     m_page_index := 0;
     build_candidates;
     apply_short_exact_pair_tail_handoff;
+    // The rest is still a respelling of its keys: the next key edits the keys
+    // as typed, and Backspace that puts the prefix back decodes the whole
+    // input again as it was.
+    if respelled and (LowerCase(m_composition_display_text) <> m_composition_text) then
+        m_respelled_from := m_composition_display_text;
     Result := True;
 end;
 

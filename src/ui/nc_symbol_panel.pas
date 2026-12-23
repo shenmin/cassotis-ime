@@ -56,7 +56,9 @@ type
         procedure CMMouseLeave(var msg: TMessage); message CM_MOUSELEAVE;
     protected
         class function target_matches(const target, focus, foreground, current_focus: HWND): Boolean; static;
-        function queue_key(const key: DWORD; const down, modified: Boolean): Boolean;
+        // modified: Ctrl, Alt or a Windows key held; shifted: Shift held.
+        function queue_key(const key: DWORD; const down, modified: Boolean;
+            const shifted: Boolean = False): Boolean;
         procedure draw(const surface: TCanvas);
         procedure CreateParams(var Params: TCreateParams); override;
         procedure Paint; override;
@@ -281,15 +283,17 @@ begin
         ((message_id = WM_KEYDOWN) or (message_id = WM_KEYUP) or (message_id = WM_SYSKEYUP)) then
     begin
         key := PDWORD(data)^; // vkCode, the first field of KBDLLHOOKSTRUCT.
-        modified := (GetAsyncKeyState(VK_CONTROL) < 0) or (GetAsyncKeyState(VK_SHIFT) < 0) or
+        modified := (GetAsyncKeyState(VK_CONTROL) < 0) or
             (GetAsyncKeyState(VK_MENU) < 0) or (GetAsyncKeyState(VK_LWIN) < 0) or
             (GetAsyncKeyState(VK_RWIN) < 0);
-        if active_panel.queue_key(key, message_id = WM_KEYDOWN, modified) then Exit(1);
+        if active_panel.queue_key(key, message_id = WM_KEYDOWN, modified,
+            GetAsyncKeyState(VK_SHIFT) < 0) then Exit(1);
     end;
     Result := CallNextHookEx(0, code, message_id, data);
 end;
 
-function TncSymbolPanel.queue_key(const key: DWORD; const down, modified: Boolean): Boolean;
+function TncSymbolPanel.queue_key(const key: DWORD; const down, modified: Boolean;
+    const shifted: Boolean): Boolean;
 begin
     Result := False;
     if m_yield_keys then Exit;
@@ -302,14 +306,16 @@ begin
                     Exclude(m_held, key);
                     Exit;
                 end;
-                if modified or not target_is_current then Exit;
+                if modified or shifted or not target_is_current then Exit;
                 if (key in m_held) and (key in [VK_RETURN, VK_SPACE, VK_ESCAPE]) then Exit(True);
                 // Never enter the host lock or send input from the keyboard hook.
                 Result := PostMessage(Handle, WM_SYMBOL_KEY, key, m_key_epoch);
                 if Result then Include(m_held, key);
             end;
         VK_TAB, VK_BACK, VK_DELETE, Ord('0')..Ord('9'), Ord('A')..Ord('Z'):
-            // Resume typing in the editor; its next Space must be its own.
+            // Resume typing in the editor; its next Space must be its own. A
+            // capital or a mark typed with Shift is typing as well; with Ctrl,
+            // Alt or a Windows key the key is a shortcut and the panel stays.
             if down and not modified and target_is_current then
                 m_yield_keys := PostMessage(Handle, WM_SYMBOL_KEY, VK_ESCAPE, m_key_epoch);
     end;

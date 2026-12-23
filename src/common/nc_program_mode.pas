@@ -72,7 +72,9 @@ begin
     Result := '';
     seen := TList<string>.Create;
     try
-        for part in value.Split([',', ';', ' ', #9, #13, #10, #$3001, #$FF0C, #$FF1B]) do
+        // A file name may hold spaces (Code - Insiders.exe): only commas,
+        // semicolons, tabs and line breaks separate the names.
+        for part in value.Split([',', ';', #9, #13, #10, #$3001, #$FF0C, #$FF1B]) do
         begin
             name := nc_normalize_program_name(part);
             if (name = '') or seen.Contains(name) then
