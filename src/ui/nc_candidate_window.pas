@@ -1480,6 +1480,28 @@ begin
     end;
 end;
 
+// The reading of a character typed by its strokes or components, or the keys
+// of the components page's examples (ben, lu with its umlaut and a slash
+// before another reading, niuniuniu): a quick-input entry carries no pinyin
+// still to type, so its letters are shown, muted after the text as the
+// readings of rare characters are. Hidden as a pinyin tail, a reading of one
+// plain syllable never showed (ben typed uczniuniuniu, the user's report,
+// 2026-12-23).
+function candidate_comment_is_reading(const candidate: TncCandidate): Boolean;
+var
+    comment_text: string;
+    ch: Char;
+begin
+    Result := False;
+    if candidate.source <> cs_quick_input then Exit;
+    comment_text := Trim(candidate.comment);
+    if comment_text = '' then Exit;
+    for ch in comment_text do
+        if not (CharInSet(ch, ['a' .. 'z', 'A' .. 'Z', '/']) or (ch = #$00FC)) then
+            Exit;
+    Result := True;
+end;
+
 function TncCandidateWindow.format_candidate_text(const candidate: TncCandidate): string;
 var
     suffix: string;
@@ -1487,6 +1509,8 @@ var
     i: Integer;
     is_pinyin_tail: Boolean;
 begin
+    if candidate_comment_is_reading(candidate) then
+        Exit(candidate.text);
     suffix := candidate.text;
     comment_text := Trim(candidate.comment);
     is_pinyin_tail := comment_text <> '';
@@ -2562,7 +2586,7 @@ begin
             // page, a whole reading (the host gives the function in that scheme
             // only). Codes beside every candidate made the window long.
             hint := '';
-            if displayed[i].source = cs_wubi then
+            if (displayed[i].source = cs_wubi) or candidate_comment_is_reading(displayed[i]) then
                 hint := Trim(displayed[i].comment)
             else if Assigned(code_hint) and (m_candidate_pages[i] = 0) and
                 (m_candidate_slots[i] = 0) and (not candidate_has_pinyin_tail(displayed[i])) then

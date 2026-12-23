@@ -285,6 +285,8 @@ type
         m_panel_first_character_key: TncKeyCap;
         m_panel_last_character_key: TncKeyCap;
         m_label_select_character_note: TLabel;
+        m_chk_wubi_auto_commit: TncModernCheckBox;
+        m_label_wubi_auto_commit_note: TLabel;
         m_label_candidate_page_note: TLabel;
         m_label_second_third_note: TLabel;
         m_label_candidate_page_previous: TLabel;
@@ -689,6 +691,10 @@ resourcestring
     SLabelFirstCharacter = '首字';
     SLabelLastCharacter = '末字';
     SSelectCharacterKeysHint = '输入拼音时上屏当前候选词的第一个或最后一个字，如输入 ciku 按首字键得到“词”。';
+    SLabelWubiAutoCommit = '五笔上屏';
+    SCheckWubiAutoCommit = '四码唯一时自动上屏，第五码顶字上屏';
+    SWubiAutoCommitHint = '五笔混输时生效。不选时编码不会自动上屏，按空格、数字或标点上屏；' +
+        '超过四个字母时接着输入，中英混打可以直接打出英文单词，如 bitcoin。';
     SShortcutMissingKey = '“%s”尚未选择按键。';
     SShortcutInvalidModifierKey = '“%s”的快捷键无效：单独的修饰键仅支持 Shift，且不能再叠加其他修饰键。';
     SShortcutNeedsModifier = '“%s”不能使用未带修饰键的 %s，因为这会占用正常输入。请添加 Ctrl、Shift 或 Alt；无修饰键时仅支持 Shift 或 F1-F24。';
@@ -3513,7 +3519,25 @@ begin
     refresh_lower_key_combos;
     layout_key_row(m_combo_select_character_keys, first_character_label, m_panel_first_character_key,
         last_character_label, m_panel_last_character_key);
-    fit_section_height(keys_group, m_label_select_character_note);
+
+    // Whether a Wubi code commits by itself: a key behaviour of the mixed
+    // scheme, on this page because the scheme's row on the General page has
+    // no room for a second box and a row more would make that page, and the
+    // dialog, taller.
+    top := m_label_select_character_note.Top + m_label_select_character_note.Height +
+        scale_ui(c_key_row_gap);
+    create_label(Self, keys_group, SLabelWubiAutoCommit, top);
+    m_chk_wubi_auto_commit := create_check_box(Self, keys_group, top, SCheckWubiAutoCommit, mark_dirty);
+    m_chk_wubi_auto_commit.Name := 'WubiAutoCommit';
+    place_in_control_column(m_chk_wubi_auto_commit, keys_group);
+    m_chk_wubi_auto_commit.Width := keys_group.ClientWidth - m_chk_wubi_auto_commit.Left -
+        scale_ui(c_label_left);
+    m_chk_wubi_auto_commit.Anchors := [akLeft, akTop, akRight];
+    m_label_wubi_auto_commit_note := create_hint_label(Self, keys_group, SWubiAutoCommitHint,
+        scale_ui(c_control_left), top + scale_ui(c_row_height), hint_width);
+    m_label_wubi_auto_commit_note.Name := 'WubiAutoCommitNote';
+    m_label_wubi_auto_commit_note.Anchors := [akLeft, akTop, akRight];
+    fit_section_height(keys_group, m_label_wubi_auto_commit_note);
 
     completion_group := create_section_group(Self, m_scroll_keys, SGroupOneKeyCompletion,
         keys_group.Top + keys_group.Height + scale_ui(c_section_gap), 120);
@@ -4971,6 +4995,8 @@ begin
     end;
     if m_chk_shuangpin_full_pinyin <> nil then
         m_chk_shuangpin_full_pinyin.Visible := shuangpin;
+    if m_chk_wubi_auto_commit <> nil then
+        m_chk_wubi_auto_commit.Enabled := idx = c_wubi_mixed_scheme_item;
 end;
 
 procedure TncSettingsForm.mark_dirty(Sender: TObject);
@@ -5131,6 +5157,7 @@ begin
         m_chk_full_width_mode.Checked := default_engine_config.full_width_mode;
         m_chk_auto_english.Checked := default_engine_config.auto_english;
         m_chk_wubi_context_order.Checked := default_engine_config.wubi_context_order;
+        m_chk_wubi_auto_commit.Checked := default_engine_config.wubi_auto_commit;
         m_chk_shuangpin_full_pinyin.Checked := default_engine_config.shuangpin_full_pinyin;
         m_chk_emoji_candidates.Checked := default_engine_config.emoji_candidates;
         m_chk_reading_hint.Checked := default_engine_config.candidate_reading_hint;
@@ -5775,6 +5802,8 @@ begin
         m_chk_auto_english.Checked := m_engine_config.auto_english;
     if m_chk_wubi_context_order <> nil then
         m_chk_wubi_context_order.Checked := m_engine_config.wubi_context_order;
+    if m_chk_wubi_auto_commit <> nil then
+        m_chk_wubi_auto_commit.Checked := m_engine_config.wubi_auto_commit;
     if m_chk_shuangpin_full_pinyin <> nil then
         m_chk_shuangpin_full_pinyin.Checked := m_engine_config.shuangpin_full_pinyin;
     if m_chk_emoji_candidates <> nil then
@@ -5983,6 +6012,7 @@ begin
     next_config.full_width_mode := m_chk_full_width_mode.Checked;
     next_config.auto_english := m_chk_auto_english.Checked;
     next_config.wubi_context_order := m_chk_wubi_context_order.Checked;
+    next_config.wubi_auto_commit := m_chk_wubi_auto_commit.Checked;
     next_config.shuangpin_full_pinyin := m_chk_shuangpin_full_pinyin.Checked;
     next_config.emoji_candidates := m_chk_emoji_candidates.Checked;
     next_config.candidate_reading_hint := m_chk_reading_hint.Checked;

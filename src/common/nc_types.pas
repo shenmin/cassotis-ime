@@ -326,6 +326,12 @@ type
         // In that scheme, a code's entries are ordered by the text before the
         // input; off keeps the table's order.
         wubi_context_order: Boolean;
+        // In that scheme, a unique code of four keys commits itself and the
+        // key after four keys commits the code's entry. Off, a code waits for
+        // Space, a digit or a mark, and the keys go on in the composition, so
+        // that an English word typed in Chinese mode (bitcoin, whose bitc is a
+        // code of one character) reaches the English letters.
+        wubi_auto_commit: Boolean;
         // The Tab area continues with what the user typed before: what was
         // typed twice is kept and counted in the user dictionary, what went
         // on the same way three times is offered (nc_typed_memory). Off,

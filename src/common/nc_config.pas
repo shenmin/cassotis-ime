@@ -921,6 +921,7 @@ begin
     Result.shortcuts := nc_default_shortcut_config;
     Result.wubi_mixed := False;
     Result.wubi_context_order := True;
+    Result.wubi_auto_commit := True;
     Result.tab_memory := True;
     Result.emoji_candidates := True;
     Result.english_programs := c_default_english_programs;
@@ -1210,6 +1211,8 @@ begin
         Result.wubi_mixed := safe_ini_read_bool(ini, 'engine', 'wubi_mixed', False);
         Result.wubi_context_order := safe_ini_read_bool(ini, 'engine',
             'wubi_context_order', True);
+        Result.wubi_auto_commit := safe_ini_read_bool(ini, 'engine',
+            'wubi_auto_commit', True);
         Result.tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
         Result.emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', True);
         // An empty list is the user's: only a file without the key takes the
@@ -1421,6 +1424,7 @@ begin
         ini.WriteString('dictionary', 'variant', variant_to_text(config.dictionary_variant));
         ini.WriteBool('engine', 'wubi_mixed', config.wubi_mixed);
         ini.WriteBool('engine', 'wubi_context_order', config.wubi_context_order);
+        ini.WriteBool('engine', 'wubi_auto_commit', config.wubi_auto_commit);
         ini.WriteBool('engine', 'tab_memory', config.tab_memory);
         ini.WriteBool('engine', 'emoji_candidates', config.emoji_candidates);
         ini.WriteString('shortcuts', 'input_mode_toggle',
@@ -1461,6 +1465,7 @@ var
     pinyin_input_scheme: TncPinyinInputScheme;
     wubi_mixed: Boolean;
     wubi_context_order: Boolean;
+    wubi_auto_commit: Boolean;
     tab_memory: Boolean;
     emoji_candidates: Boolean;
 begin
@@ -1484,6 +1489,7 @@ begin
             safe_ini_read_string(ini, 'engine', 'pinyin_scheme', 'full-pinyin'));
         wubi_mixed := safe_ini_read_bool(ini, 'engine', 'wubi_mixed', False);
         wubi_context_order := safe_ini_read_bool(ini, 'engine', 'wubi_context_order', True);
+        wubi_auto_commit := safe_ini_read_bool(ini, 'engine', 'wubi_auto_commit', True);
         tab_memory := safe_ini_read_bool(ini, 'engine', 'tab_memory', True);
         emoji_candidates := safe_ini_read_bool(ini, 'engine', 'emoji_candidates', True);
         ini.EraseSection('engine');
@@ -1492,6 +1498,7 @@ begin
             pinyin_input_scheme_to_text(pinyin_input_scheme));
         ini.WriteBool('engine', 'wubi_mixed', wubi_mixed);
         ini.WriteBool('engine', 'wubi_context_order', wubi_context_order);
+        ini.WriteBool('engine', 'wubi_auto_commit', wubi_auto_commit);
         ini.WriteBool('engine', 'tab_memory', tab_memory);
         ini.WriteBool('engine', 'emoji_candidates', emoji_candidates);
         ini.WriteBool('engine', 'full_width_mode', full_width_mode);

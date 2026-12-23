@@ -10966,9 +10966,12 @@ begin
     // The lower-case key decides (Shift+G after a code commits it as g would,
     // and leaves G as typed); a composition holding anything but the letters
     // a to z, such as an apostrophe the user typed, is pinyin's.
+    // Without automatic commits ([engine] wubi_auto_commit off) the key goes
+    // on in the composition, as any letter does.
     Result := False;
     if (m_confirmed_text <> '') or (m_quick_input.kind <> qik_none) or
-        m_quick_input.explicit_mode or (not wubi_active) then Exit;
+        m_quick_input.explicit_mode or (not wubi_active) or
+        (not m_config.wubi_auto_commit) then Exit;
     for idx := 1 to Length(m_composition_display_text) do
         if not CharInSet(m_composition_display_text[idx], ['a'..'z']) then Exit;
     letters := m_composition_display_text + key_char;
@@ -11375,9 +11378,13 @@ var
     entries: TncWubiEntries;
 begin
     // A code of four keys with one entry commits it at once, unless the
-    // letters read as full pinyin (no page of Wubi entries alone then).
+    // letters read as full pinyin (no page of Wubi entries alone then) or
+    // automatic commits are off: the user who types English words in Chinese
+    // mode (bitc of bitcoin is a code of one rare character) commits a code
+    // with Space, a digit or a mark.
     Result := False;
-    if (not m_wubi_page) or (Length(m_wubi_code) <> 4) or (m_wubi_table = nil) then Exit;
+    if (not m_config.wubi_auto_commit) or (not m_wubi_page) or
+        (Length(m_wubi_code) <> 4) or (m_wubi_table = nil) then Exit;
     if custom_candidate_text <> '' then Exit;
     entries := m_wubi_table.lookup(m_wubi_code);
     if (Length(entries) <> 1) or (entries[0].kind = wek_lexicon_word) then Exit;

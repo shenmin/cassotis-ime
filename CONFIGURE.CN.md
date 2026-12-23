@@ -37,6 +37,7 @@
 | `pinyin_scheme` | 拼音输入方案 | `full-pinyin` / `microsoft-shuangpin` / `xiaohe-shuangpin` / `ziranma-shuangpin` / `sogou-shuangpin` / `ziguang-shuangpin` / `pinyinjiajia-shuangpin` / `zhinengabc-shuangpin` | `full-pinyin` | `pinyin_scheme=microsoft-shuangpin` | 可选择全拼或七种双拼方案，无法识别的值回退为全拼。 |
 | `wubi_mixed` | 五笔混输 | `true` / `false` | `false` | `wubi_mixed=true` | 开启后五笔 86 编码与全拼在同一模式下混打，`pinyin_scheme` 按全拼处理。只用简体：与 `[dictionary]` 的 `variant=traditional` 同时出现时以五笔混输为准、改回简体。也可在“设置 > 常规 > 输入 > 输入方案”中选“五笔混输（86）”。 |
 | `wubi_context_order` | 五笔重码按上下文排序 | `true` / `false` | `true` | `wubi_context_order=false` | 仅在五笔混输下生效：有前文时，语言模型把最合前文的重码排到首位，其余保持码表顺序；关闭后始终按码表顺序。对应设置中“输入方案”右侧的“重码按上下文排序”。 |
+| `wubi_auto_commit` | 五笔自动上屏 | `true` / `false` | `true` | `wubi_auto_commit=false` | 仅在五笔混输下生效：四码只有一个候选时自动上屏，第五个键把前四码的首个候选顶上屏。关闭后编码不自动上屏，按空格、数字或标点上屏；超过四个字母时接着输入，在中文状态下也能直接打出英文单词（如 bitcoin，其中 bitc 是一个生僻字的编码）。对应“设置 > 按键 > 候选按键”中的“五笔上屏”。 |
 | `tab_memory` | 记住打过的话 | `true` / `false` | `true` | `tab_memory=false` | 打过两次的片段（两三个字和它后面的一个字）记入用户词库并从此计数；同样的前文后面三次以上接同一个字、且占这段前文各种接法的一半以上时，以后打到这里，补全区就提示这个字和照此接下去的内容。只打过一次的内容不写入磁盘（本次开机期间留在内存里，用来认出第二次），字母、数字和标点不记录。关闭后不再记录，也不使用已记录的内容；清空用户词库时一并清除。对应“设置 > 按键 > 一键补全”中的“记住打过的话”。 |
 | `emoji_candidates` | 候选中显示 Emoji 表情 | `true` / `false` | `true` | `emoji_candidates=false` | 开启后，有对应表情（emoji）的词在候选页上后面跟着显示它的表情，每页最多两个；一页上只有一个词有表情时，它可以带两个。表情来自 Unicode CLDR 的中文注释，只显示系统表情字体画得出的版本；选中表情只上屏表情本身，不计入学习。简体、繁体都有，五笔码、快捷输入和英文不显示。对应“设置 > 常规 > 输入”中的“候选中显示 Emoji 表情”。 |
 | `full_width_mode` | 全角输出模式 | `true` / `false` | `false` | `full_width_mode=false` | 开启后 ASCII 字符映射为全角形式。运行时可按 Shift+Space 切换。 |
@@ -198,6 +199,7 @@ input_mode=0
 pinyin_scheme=full-pinyin
 wubi_mixed=false
 wubi_context_order=true
+wubi_auto_commit=true
 tab_memory=true
 emoji_candidates=true
 full_width_mode=false
