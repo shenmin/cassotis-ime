@@ -12,6 +12,7 @@ const
     c_symbol_columns = 8;
     c_symbol_rows = 6;
     c_symbol_cells = c_symbol_columns * c_symbol_rows;
+    WM_SYMBOL_KEY = WM_APP + $371;
 
 type
     TncSymbolGroup = (sg_recent, sg_special, sg_number, sg_math, sg_arrow,
@@ -22,6 +23,10 @@ type
     private
         m_target, m_focus: HWND;
         m_watch: TTimer;
+        m_key_hook: HHOOK;
+        m_key_epoch: LPARAM;
+        m_held: set of Byte;
+        m_yield_keys: Boolean;
         m_esc_registered: Boolean;
         m_theme: TncCandidateColorTheme;
         m_skin: TGPBitmap;
@@ -29,8 +34,9 @@ type
         m_traditional: Boolean;
         m_titles, m_commands: array[TncSymbolGroup] of string;
         m_symbols: array[TncSymbolGroup] of TArray<string>;
+        m_recent: TArray<string>;
         m_group: TncSymbolGroup;
-        m_hot, m_pressed: Integer;
+        m_hot, m_pressed, m_selected: Integer;
         m_failed: Boolean;
         m_on_pick: TncSymbolPick;
         function px(const value: Integer): Integer;
@@ -38,14 +44,18 @@ type
         function item_at(const pt: TPoint): Integer;
         function focused_control: HWND;
         procedure track(const item: Integer);
+        procedure select_group(const group: TncSymbolGroup; const enter_grid: Boolean = True);
+        procedure pick_selected;
         procedure remember(const text: string);
         procedure build_groups;
         procedure check_target(Sender: TObject);
+        procedure WMSymbolKey(var msg: TMessage); message WM_SYMBOL_KEY;
         procedure WMHotKey(var msg: TMessage); message WM_HOTKEY;
         procedure WMMouseActivate(var msg: TMessage); message WM_MOUSEACTIVATE;
         procedure CMMouseLeave(var msg: TMessage); message CM_MOUSELEAVE;
     protected
         class function target_matches(const target, focus, foreground, current_focus: HWND): Boolean; static;
+        function queue_key(const key: DWORD; const down, modified: Boolean): Boolean;
         procedure draw(const surface: TCanvas);
         procedure CreateParams(var Params: TCreateParams); override;
         procedure Paint; override;
@@ -59,7 +69,7 @@ type
         procedure open_at(const target: HWND; const anchor: TPoint;
             const scheme: Integer; const traditional: Boolean);
         procedure dismiss;
-        function target_is_current: Boolean;
+        function target_is_current: Boolean; virtual;
         function send_literal(const text: string): Boolean;
         property on_pick: TncSymbolPick read m_on_pick write m_on_pick;
     end;
@@ -81,6 +91,9 @@ const
     c_first_cell = Ord(High(TncSymbolGroup)) + 1;
     c_esc_id = 130;
 
+threadvar
+    active_panel: TncSymbolPanel;
+
 constructor TncSymbolPanel.Create(AOwner: TComponent);
 begin
     inherited CreateNew(AOwner);
@@ -97,6 +110,7 @@ begin
     m_group := sg_special;
     m_hot := c_none;
     m_pressed := c_none;
+    m_selected := c_none;
 end;
 
 destructor TncSymbolPanel.Destroy;
@@ -171,20 +185,37 @@ end;
 procedure TncSymbolPanel.remember(const text: string);
 var
     i: Integer;
-    recent: TArray<string>;
 begin
-    recent := m_symbols[sg_recent];
-    for i := 0 to High(recent) do
-        if recent[i] = text then
+    for i := 0 to High(m_recent) do
+        if m_recent[i] = text then
         begin
-            // Keep the targets still during repeated clicks on this page.
-            if m_group = sg_recent then Exit;
-            Delete(recent, i, 1);
+            Delete(m_recent, i, 1);
             Break;
         end;
-    recent := [text] + recent;
-    if Length(recent) > c_symbol_cells then SetLength(recent, c_symbol_cells);
-    m_symbols[sg_recent] := recent;
+    m_recent := [text] + m_recent;
+    if Length(m_recent) > c_symbol_cells then SetLength(m_recent, c_symbol_cells);
+end;
+
+procedure TncSymbolPanel.select_group(const group: TncSymbolGroup; const enter_grid: Boolean);
+begin
+    m_group := group;
+    // Do not move a target under the pointer or selection while inserting repeatedly.
+    if group = sg_recent then m_symbols[sg_recent] := Copy(m_recent);
+    if not enter_grid or (Length(m_symbols[group]) = 0) then m_selected := c_none
+    else m_selected := c_first_cell;
+    m_failed := False;
+    Invalidate;
+end;
+
+procedure TncSymbolPanel.pick_selected;
+var
+    value: string;
+begin
+    if m_selected < c_first_cell then Exit;
+    value := m_symbols[m_group][m_selected - c_first_cell];
+    m_failed := not Assigned(m_on_pick) or not m_on_pick(value);
+    if not m_failed then remember(value);
+    Invalidate;
 end;
 
 function TncSymbolPanel.px(const value: Integer): Integer;
@@ -208,6 +239,8 @@ begin
     ClientWidth := px(c_width);
     ClientHeight := px(c_height);
     build_groups;
+    if Length(m_recent) > 0 then select_group(sg_recent)
+    else select_group(sg_special);
     FreeAndNil(m_skin);
     if m_theme.skin_resource <> '' then
     begin
@@ -236,6 +269,90 @@ end;
 function TncSymbolPanel.target_is_current: Boolean;
 begin
     Result := (m_target <> 0) and target_matches(m_target, m_focus, GetForegroundWindow, focused_control);
+end;
+
+function symbol_key_hook(code: Integer; message_id: WPARAM; data: LPARAM): LRESULT; stdcall;
+var
+    key: DWORD;
+    modified: Boolean;
+begin
+    if (code = HC_ACTION) and Assigned(active_panel) and
+        ((message_id = WM_KEYDOWN) or (message_id = WM_KEYUP) or (message_id = WM_SYSKEYUP)) then
+    begin
+        key := PDWORD(data)^; // vkCode, the first field of KBDLLHOOKSTRUCT.
+        modified := (GetAsyncKeyState(VK_CONTROL) < 0) or (GetAsyncKeyState(VK_SHIFT) < 0) or
+            (GetAsyncKeyState(VK_MENU) < 0) or (GetAsyncKeyState(VK_LWIN) < 0) or
+            (GetAsyncKeyState(VK_RWIN) < 0);
+        if active_panel.queue_key(key, message_id = WM_KEYDOWN, modified) then Exit(1);
+    end;
+    Result := CallNextHookEx(0, code, message_id, data);
+end;
+
+function TncSymbolPanel.queue_key(const key: DWORD; const down, modified: Boolean): Boolean;
+begin
+    Result := False;
+    if m_yield_keys then Exit;
+    case key of
+        VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_RETURN, VK_SPACE, VK_ESCAPE:
+            begin
+                if not down then
+                begin
+                    Result := (key in m_held) and target_is_current;
+                    Exclude(m_held, key);
+                    Exit;
+                end;
+                if modified or not target_is_current then Exit;
+                if (key in m_held) and (key in [VK_RETURN, VK_SPACE, VK_ESCAPE]) then Exit(True);
+                // Never enter the host lock or send input from the keyboard hook.
+                Result := PostMessage(Handle, WM_SYMBOL_KEY, key, m_key_epoch);
+                if Result then Include(m_held, key);
+            end;
+        VK_TAB, VK_BACK, VK_DELETE, Ord('0')..Ord('9'), Ord('A')..Ord('Z'):
+            // Resume typing in the editor; its next Space must be its own.
+            if down and not modified and target_is_current then
+                m_yield_keys := PostMessage(Handle, WM_SYMBOL_KEY, VK_ESCAPE, m_key_epoch);
+    end;
+end;
+
+procedure TncSymbolPanel.WMSymbolKey(var msg: TMessage);
+var
+    last, col: Integer;
+begin
+    if (msg.LParam <> m_key_epoch) or not target_is_current then Exit;
+    if msg.WParam = VK_ESCAPE then
+    begin
+        dismiss;
+        Exit;
+    end;
+    m_failed := False;
+    m_pressed := c_none;
+    last := c_first_cell + High(m_symbols[m_group]);
+    if m_selected = c_none then
+    begin
+        case msg.WParam of
+            VK_UP:   if m_group > Low(TncSymbolGroup) then select_group(Pred(m_group), False);
+            VK_DOWN: if m_group < High(TncSymbolGroup) then select_group(Succ(m_group), False);
+            VK_RIGHT, VK_SPACE, VK_RETURN:
+                if last >= c_first_cell then m_selected := c_first_cell;
+        end;
+    end
+    else
+    begin
+        col := (m_selected - c_first_cell) mod c_symbol_columns;
+        case msg.WParam of
+            VK_LEFT:
+                if col = 0 then m_selected := c_none else Dec(m_selected);
+            VK_RIGHT:
+                if (col < c_symbol_columns - 1) and (m_selected < last) then Inc(m_selected);
+            VK_UP:
+                if m_selected >= c_first_cell + c_symbol_columns then Dec(m_selected, c_symbol_columns);
+            VK_DOWN:
+                if m_selected - col + c_symbol_columns <= last then
+                    m_selected := Min(last, m_selected + c_symbol_columns);
+            VK_RETURN, VK_SPACE: pick_selected;
+        end;
+    end;
+    Invalidate;
 end;
 
 procedure TncSymbolPanel.open_at(const target: HWND; const anchor: TPoint;
@@ -274,17 +391,25 @@ begin
     end;
     ShowWindow(Handle, SW_SHOWNOACTIVATE);
     Invalidate;
-    // No keyboard focus and no hook on the editor's input path. Esc closes
-    // the panel through the watch's poll and still reaches the application:
-    // a hot key took it from every program while the panel was open (a
-    // review, 2026-12-23), so it no longer cancelled a composition or closed
-    // a dialog.
+    // Keep the editor focused. Only the open panel needs a keyboard hook, which
+    // takes the panel's keys only while its editor has the focus. Without one Esc
+    // closes the panel through the watch's poll and still reaches the application:
+    // a hot key took it from every program while the panel was open (a review,
+    // 2026-12-23).
+    m_key_hook := SetWindowsHookEx(WH_KEYBOARD_LL, symbol_key_hook, HInstance, 0);
+    if m_key_hook <> 0 then active_panel := Self;
     m_esc_registered := False;
     m_watch.Enabled := True;
 end;
 
 procedure TncSymbolPanel.dismiss;
 begin
+    if active_panel = Self then active_panel := nil;
+    if m_key_hook <> 0 then UnhookWindowsHookEx(m_key_hook);
+    m_key_hook := 0;
+    Inc(m_key_epoch);
+    m_held := [];
+    m_yield_keys := False;
     if m_watch <> nil then m_watch.Enabled := False;
     if m_esc_registered and HandleAllocated then UnregisterHotKey(Handle, c_esc_id);
     m_esc_registered := False;
@@ -297,7 +422,7 @@ procedure TncSymbolPanel.check_target(Sender: TObject);
 var
     pt: TPoint;
 begin
-    if not target_is_current or (GetAsyncKeyState(VK_ESCAPE) < 0) or
+    if not target_is_current or ((m_key_hook = 0) and (GetAsyncKeyState(VK_ESCAPE) < 0)) or
         (((GetAsyncKeyState(VK_LBUTTON) < 0) or (GetAsyncKeyState(VK_RBUTTON) < 0)) and
         GetCursorPos(pt) and not PtInRect(BoundsRect, pt)) then dismiss;
 end;
@@ -353,8 +478,9 @@ end;
 
 procedure TncSymbolPanel.track(const item: Integer);
 begin
-    if m_hot = item then Exit;
+    if (m_hot = item) and ((item < c_first_cell) or (m_selected = item)) then Exit;
     m_hot := item;
+    if item >= c_first_cell then m_selected := item;
     if item = c_none then Cursor := crDefault else Cursor := crHandPoint;
     Invalidate;
 end;
@@ -383,7 +509,6 @@ end;
 procedure TncSymbolPanel.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 var
     item: Integer;
-    value: string;
 begin
     inherited;
     if Button <> mbLeft then Exit;
@@ -396,14 +521,12 @@ begin
         dismiss;
         Exit;
     end;
-    m_failed := False;
     if item < c_first_cell then
-        m_group := TncSymbolGroup(item)
+        select_group(TncSymbolGroup(item))
     else
     begin
-        value := m_symbols[m_group][item - c_first_cell];
-        m_failed := not Assigned(m_on_pick) or not m_on_pick(value);
-        if not m_failed then remember(value);
+        m_selected := item;
+        pick_selected;
     end;
 end;
 
@@ -546,7 +669,7 @@ begin
         r := bounds_of(item);
         value := m_symbols[m_group][i];
         fg := m_theme.text_color;
-        if m_hot = item then
+        if m_selected = item then
         begin
             if m_pressed = item then tile(r, m_theme.active_row_background_color)
             else tile(r, m_theme.selected_background_color);
@@ -559,14 +682,14 @@ begin
     end;
     hint := m_titles[m_group];
     if m_commands[m_group] <> '' then hint := hint + '   ' + m_commands[m_group];
-    if m_hot >= c_first_cell then
+    if m_selected >= c_first_cell then
     begin
-        value := m_symbols[m_group][m_hot - c_first_cell];
+        value := m_symbols[m_group][m_selected - c_first_cell];
         hint := value;
         for i := 1 to Length(value) do hint := hint + '   U+' + IntToHex(Ord(value[i]), 4);
     end;
-    help := '单击插入     Esc 关闭';
-    if m_traditional then help := '按一下插入     Esc 關閉';
+    help := '方向键选择    回车插入    Esc 关闭';
+    if m_traditional then help := '方向鍵選擇    Enter 插入    Esc 關閉';
     if m_failed then
     begin
         help := '未能插入，请检查输入位置';
