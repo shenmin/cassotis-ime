@@ -103,6 +103,7 @@ type
         m_list_rect: TRect;
         m_one_key_completion_rect: TRect;
         m_symbol_link: TRect;
+        m_symbol_grid_size: Integer;
         m_one_key_completion_text: string;
         m_one_key_completion_source: TncOneKeyCompletionSource;
         m_one_key_completion_key: TncOneKeyCompletionKey;
@@ -158,6 +159,7 @@ type
         function hit_test_remove_candidate_index(const point: TPoint): Integer;
         procedure recompute_remove_button_rects;
         procedure draw_remove_button(const bounds: TRect; const selected: Boolean);
+        procedure draw_symbol_grid(const bounds: TRect);
         procedure draw_debug_context(const bounds: TRect);
         procedure send_prepared_selection_key(const key_code: Word = VK_SPACE);
         function format_page_text(const page_index: Integer; const page_count: Integer): string;
@@ -245,6 +247,7 @@ const
     c_candidate_text_height_sample = 'Hg' + WideChar($56FD);
     // Between a candidate's text and its suffix, at 96 DPI.
     c_suffix_gap = 5;
+    c_symbol_grid_gap = 6;
     c_candidate_brand_font_name = 'Microsoft YaHei UI';
     c_candidate_brand_font_size = 8;
     c_candidate_brand_icon_size = 18;
@@ -922,6 +925,27 @@ begin
         m_remove_button_rects[i] := Rect(button_left, button_top, button_left + m_remove_button_size,
             button_top + m_remove_button_size);
     end;
+end;
+
+procedure TncCandidateWindow.draw_symbol_grid(const bounds: TRect);
+var
+    row, col, x, y, cell, step: Integer;
+begin
+    // Draw the command mark in the link's ink, independent of emoji/font support.
+    cell := MulDiv(m_symbol_grid_size, 3, 13);
+    step := (m_symbol_grid_size - cell) div 2;
+    Canvas.Brush.Style := bsSolid;
+    Canvas.Brush.Color := Canvas.Font.Color;
+    for row := 0 to 2 do
+    begin
+        y := bounds.Top + (bounds.Height - m_symbol_grid_size) div 2 + row * step;
+        for col := 0 to 2 do
+        begin
+            x := bounds.Left + col * step;
+            Canvas.FillRect(Rect(x, y, x + cell, y + cell));
+        end;
+    end;
+    Canvas.Brush.Style := bsClear;
 end;
 
 procedure TncCandidateWindow.draw_debug_context(const bounds: TRect);
@@ -1842,6 +1866,11 @@ begin
         assign_list_font_for_text(m_one_key_completion_text,
             nc_completion_text_color(m_color_theme, m_one_key_completion_source));
         completion_text_width := Canvas.TextWidth(m_one_key_completion_text);
+        if m_one_key_completion_source = okcs_symbol_panel then
+        begin
+            m_symbol_grid_size := Max(8, MulDiv(Abs(m_list_font.Height), 13, 16));
+            Inc(completion_text_width, m_symbol_grid_size + nc_scale_for_dpi(c_symbol_grid_gap, m_current_dpi));
+        end;
         completion_gap := nc_scale_for_dpi(8, m_current_dpi);
         completion_width := (m_list_padding * 2) + completion_key_width +
             completion_gap + completion_text_width +
@@ -2105,6 +2134,11 @@ begin
             completion_text_rect.Right := brand_rect.Left - brand_gap;
             assign_list_font_for_text(m_one_key_completion_text,
                 nc_completion_text_color(m_color_theme, m_one_key_completion_source));
+            if m_one_key_completion_source = okcs_symbol_panel then
+            begin
+                draw_symbol_grid(completion_text_rect);
+                Inc(completion_text_rect.Left, m_symbol_grid_size + nc_scale_for_dpi(c_symbol_grid_gap, m_current_dpi));
+            end;
             draw_canvas_text(Canvas, m_one_key_completion_text,
                 completion_text_rect,
                 DT_LEFT or DT_VCENTER or DT_SINGLELINE or

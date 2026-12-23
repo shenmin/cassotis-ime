@@ -37,6 +37,7 @@ type
         m_recent: TArray<string>;
         m_group: TncSymbolGroup;
         m_hot, m_pressed, m_selected: Integer;
+        m_pointer: TPoint;
         m_failed: Boolean;
         m_on_pick: TncSymbolPick;
         function px(const value: Integer): Integer;
@@ -44,7 +45,7 @@ type
         function item_at(const pt: TPoint): Integer;
         function focused_control: HWND;
         procedure track(const item: Integer);
-        procedure select_group(const group: TncSymbolGroup; const enter_grid: Boolean = True);
+        procedure select_group(const group: TncSymbolGroup);
         procedure pick_selected;
         procedure remember(const text: string);
         procedure build_groups;
@@ -196,13 +197,12 @@ begin
     if Length(m_recent) > c_symbol_cells then SetLength(m_recent, c_symbol_cells);
 end;
 
-procedure TncSymbolPanel.select_group(const group: TncSymbolGroup; const enter_grid: Boolean);
+procedure TncSymbolPanel.select_group(const group: TncSymbolGroup);
 begin
     m_group := group;
     // Do not move a target under the pointer or selection while inserting repeatedly.
     if group = sg_recent then m_symbols[sg_recent] := Copy(m_recent);
-    if not enter_grid or (Length(m_symbols[group]) = 0) then m_selected := c_none
-    else m_selected := c_first_cell;
+    m_selected := c_none; // Stay in the category list until the user enters the grid.
     m_failed := False;
     Invalidate;
 end;
@@ -232,6 +232,7 @@ begin
     m_theme := nc_candidate_color_theme(scheme);
     m_hot := c_none;
     m_pressed := c_none;
+    m_pointer := Point(-1, -1);
     Cursor := crDefault;
     m_failed := False;
     Caption := nc_symbol_panel_title(traditional);
@@ -326,12 +327,13 @@ begin
     end;
     m_failed := False;
     m_pressed := c_none;
+    track(c_none);
     last := c_first_cell + High(m_symbols[m_group]);
     if m_selected = c_none then
     begin
         case msg.WParam of
-            VK_UP:   if m_group > Low(TncSymbolGroup) then select_group(Pred(m_group), False);
-            VK_DOWN: if m_group < High(TncSymbolGroup) then select_group(Succ(m_group), False);
+            VK_UP:   if m_group > Low(TncSymbolGroup) then select_group(Pred(m_group));
+            VK_DOWN: if m_group < High(TncSymbolGroup) then select_group(Succ(m_group));
             VK_RIGHT, VK_SPACE, VK_RETURN:
                 if last >= c_first_cell then m_selected := c_first_cell;
         end;
@@ -389,6 +391,8 @@ begin
         dismiss;
         Exit;
     end;
+    // Showing the panel under a stationary pointer can generate WM_MOUSEMOVE.
+    m_pointer := ScreenToClient(Mouse.CursorPos);
     ShowWindow(Handle, SW_SHOWNOACTIVATE);
     Invalidate;
     // Keep the editor focused. Only the open panel needs a keyboard hook, which
@@ -488,13 +492,16 @@ end;
 procedure TncSymbolPanel.CMMouseLeave(var msg: TMessage);
 begin
     inherited;
+    m_pointer := Point(-1, -1);
     track(c_none);
 end;
 
 procedure TncSymbolPanel.MouseMove(Shift: TShiftState; X, Y: Integer);
 begin
     inherited;
-    track(item_at(Point(X, Y)));
+    if (m_pointer.X = X) and (m_pointer.Y = Y) then Exit;
+    m_pointer := Point(X, Y);
+    track(item_at(m_pointer));
 end;
 
 procedure TncSymbolPanel.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -638,7 +645,8 @@ begin
         r := bounds_of(Ord(g));
         if g = m_group then
         begin
-            tile(r, m_theme.selected_background_color);
+            if m_selected = c_none then tile(r, m_theme.selected_background_color)
+            else tile(r, m_theme.active_row_background_color);
             fill(Rect(r.Left + px(2), r.Top + px(8), r.Left + px(5),
                 r.Bottom - px(8)), accent);
             fg := m_theme.selected_text_color;
@@ -690,6 +698,11 @@ begin
     end;
     help := '方向键选择    回车插入    Esc 关闭';
     if m_traditional then help := '方向鍵選擇    Enter 插入    Esc 關閉';
+    if m_selected = c_none then
+    begin
+        help := '↑↓ 切换分类    → 选择符号    Esc 关闭';
+        if m_traditional then help := '↑↓ 切換分類    → 選擇符號    Esc 關閉';
+    end;
     if m_failed then
     begin
         help := '未能插入，请检查输入位置';
