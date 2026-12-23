@@ -186,9 +186,35 @@ type
         // with the page's first word by the shared LM
         // (apply_fuzzy_short_word, 2026-12-22). Ablated, the words the keys
         // spell keep the first place.
-        la_short_word_fuzzy);
+        la_short_word_fuzzy,
+        // An input of the short-phrase stage that ends in a particle unit
+        // (ma, ba, ne, a, ya, la, o, wa or bei, with le before it or not: lema
+        // as 了吗) where the syllables before it are a dictionary entry's key
+        // takes the draft that reads them as the key's heaviest word where the
+        // choice leads it by nc_particle_unit_lead or less (2026-12-22: 吓好了吗
+        // above 下好了吗 for "xiahaolema"). Ablated, the choice stays.
+        la_short_phrase_particle_unit,
+        // The short-phrase stage leaves its phrases off the page where the
+        // gate scores its first phrase below nc_short_phrase_gate_threshold
+        // (nc_short_phrase_gate_gbdt, 2026-12-23: 句服从 for "jufucong", a
+        // phrase pieced from words that no one writes). Ablated, the stage
+        // shows its phrases as before.
+        la_short_phrase_gate,
+        // A Tab answer that goes on from a phrase the gate kept off the page
+        // leaves a completion of the dictionary's in the Tab area
+        // (dictionary_hint_gives_way, 2026-12-23: a real word is not to give
+        // way to a pieced one). Ablated, it gives way by the yields.
+        la_tab_pieced_base);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
+// How far the short-phrase stage's choice may lead the draft that reads the
+// syllables before a particle unit as their word, and that draft still goes
+// first (without and with a context; CASSOTIS_PARTICLE_UNIT=a,b sets them for
+// a run, a negative value never).
+function nc_particle_unit_lead(const with_context: Boolean): Single;
+// The log-odds below which the short-phrase stage's first phrase stays off the
+// page (CASSOTIS_PHRASE_GATE=<probability> sets it for a run).
+function nc_short_phrase_gate_threshold: Double;
 
 implementation
 
@@ -210,25 +236,53 @@ const
         'short_context_skip', 'onekey_syllable_keep', 'long_refused_second',
         'tab_extend_by_gain', 'tab_own_reading', 'short_phrase_close_entry',
         'long_fuzzy_respelling', 'long_typo_correction', 'short_phrase_fuzzy',
-        'single_char_fuzzy', 'short_word_fuzzy');
+        'single_char_fuzzy', 'short_word_fuzzy', 'short_phrase_particle_unit',
+        'short_phrase_gate',
+        'tab_pieced_base');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;
+    g_particle_unit_lead: array[Boolean] of Single = (2.0, -1.0);
+    // The probability of 0.3 as log-odds.
+    g_short_phrase_gate_threshold: Double = -0.8472978603872037;
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 begin
     Result := g_ablated[stage];
 end;
 
+function nc_particle_unit_lead(const with_context: Boolean): Single;
+begin
+    Result := g_particle_unit_lead[with_context];
+end;
+
+function nc_short_phrase_gate_threshold: Double;
+begin
+    Result := g_short_phrase_gate_threshold;
+end;
+
 procedure load_ablations;
 var
     name: string;
     stage: TncLongAblation;
+    values: TArray<string>;
+    probability: Double;
 begin
     for name in GetEnvironmentVariable('CASSOTIS_LONG_ABLATE').Split([',', ';', ' ']) do
         for stage := Low(TncLongAblation) to High(TncLongAblation) do
             if SameText(Trim(name), c_names[stage]) then
                 g_ablated[stage] := True;
+    values := GetEnvironmentVariable('CASSOTIS_PARTICLE_UNIT').Split([',']);
+    if Length(values) >= 1 then
+        g_particle_unit_lead[False] := StrToFloatDef(Trim(values[0]), g_particle_unit_lead[False],
+            TFormatSettings.Invariant);
+    if Length(values) >= 2 then
+        g_particle_unit_lead[True] := StrToFloatDef(Trim(values[1]), g_particle_unit_lead[True],
+            TFormatSettings.Invariant);
+    probability := StrToFloatDef(Trim(GetEnvironmentVariable('CASSOTIS_PHRASE_GATE')), -1,
+        TFormatSettings.Invariant);
+    if (probability > 0) and (probability < 1) then
+        g_short_phrase_gate_threshold := Ln(probability / (1 - probability));
 end;
 
 initialization

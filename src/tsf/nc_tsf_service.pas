@@ -89,6 +89,9 @@ type
         m_composition_follow_tick: UInt64;
         m_composition_follow_from: ITfContext;
         m_composition_follow_window: HWND;
+        // The last end_composition was queued (TF_S_ASYNC): the composition
+        // ends when the document grants the edit session.
+        m_end_composition_queued: Boolean;
         m_ipc_client: TncIpcClient;
         m_candidate_click_window: HWND;
         m_session_id: string;
@@ -2643,9 +2646,12 @@ begin
         Exit;
     context := m_composition_context;
     end_composition(context);
-    if m_composition <> nil then
+    // It did not end at once. Queued (TF_S_ASYNC: Excel's grid, asked inside
+    // its focus change, the user's log of 2026-12-22), it ends when the
+    // document grants the session, and the composition starts again once it
+    // has (settle_composition_follow); else the caller cancels it as before.
+    if (m_composition <> nil) and not m_end_composition_queued then
     begin
-        // It did not end at once: the caller cancels it as before.
         KillTimer(m_composition_follow_window, c_composition_follow_timer_id);
         Exit;
     end;
@@ -2659,9 +2665,10 @@ begin
     m_composition_follow_tick := GetTickCount64;
     m_composition_follow_from := context;
     if (m_logger <> nil) and (m_logger.level <= ll_debug) then
-        m_logger.debug(Format('Composition follow begin reason=%s window=%d root=%d target=%d age=%d',
+        m_logger.debug(Format('Composition follow begin reason=%s window=%d root=%d target=%d age=%d open=%d',
             [reason, NativeUInt(m_composition_window), NativeUInt(m_composition_root_window),
-            NativeUInt(target_window), Int64(m_composition_follow_tick - m_composition_start_tick)]));
+            NativeUInt(target_window), Int64(m_composition_follow_tick - m_composition_start_tick),
+            Ord(m_composition <> nil)]));
     Result := True;
 end;
 
@@ -2706,6 +2713,12 @@ begin
         focus_window := GetAncestor(window_handle, GA_ROOTOWNER);
     step := nc_tsf_composition_follow_step(m_composition_root_window, focus_window,
         m_composition_follow_tick, GetTickCount64);
+    // Its end still queued where it was: a key's sink may end it at once,
+    // else it waits for the end (nc_tsf_composition_follow_left_open).
+    if (m_composition <> nil) and (key_context <> nil) and (m_composition_follow_from <> nil) then
+        end_composition(m_composition_follow_from);
+    step := nc_tsf_composition_follow_left_open(step, m_composition <> nil, key_context <> nil,
+        m_composition_follow_tick, GetTickCount64);
     if (step = tcfs_wait) and (key_context <> nil) then
         step := tcfs_give_up;
     if step = tcfs_wait then
@@ -2715,6 +2728,9 @@ begin
     start_tick := m_composition_start_tick;
     if step = tcfs_give_up then
     begin
+        // A composition still open where it was ends there as a cancel ends it.
+        if (m_composition <> nil) and (m_composition_follow_from <> nil) then
+            end_composition(m_composition_follow_from);
         end_composition_follow;
         m_composition_display_text := '';
         if (m_logger <> nil) and (m_logger.level <= ll_debug) then
@@ -7127,6 +7143,7 @@ begin
     end;
 
     m_composition_context := context;
+    m_end_composition_queued := False;
     edit_session := TncCompositionEditSession.create(context, Self as ITfCompositionSink, @m_composition, '',
         @m_last_caret_point, @m_has_caret_point, @m_last_caret_line_height, 0, m_attr_input_atom);
     session_hr := E_FAIL;
@@ -7135,6 +7152,7 @@ begin
     begin
         hr := context.RequestEditSession(m_client_id, edit_session, c_edit_session_flags, session_hr);
     end;
+    m_end_composition_queued := (hr = TF_S_ASYNC) or ((hr = S_OK) and (session_hr = TF_S_ASYNC));
     if hr = S_OK then
     begin
         if (m_logger <> nil) and (m_logger.level <= ll_debug) then

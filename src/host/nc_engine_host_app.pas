@@ -7,6 +7,7 @@ uses
     System.Classes,
     System.Generics.Collections,
     Winapi.Windows,
+    Winapi.Messages,
     Vcl.Forms,
     Vcl.Controls,
     nc_engine_host,
@@ -20,6 +21,7 @@ type
         procedure add_pipe_thread(const pipe_name: string; const allow_duplicate: Boolean = False);
     protected
         procedure CreateParams(var Params: TCreateParams); override;
+        procedure WndProc(var Message: TMessage); override;
     public
         constructor Create(AOwner: TComponent); override;
         destructor Destroy; override;
@@ -31,6 +33,19 @@ procedure TncEngineHostApp.CreateParams(var Params: TCreateParams);
 begin
     inherited;
     Params.ExStyle := (Params.ExStyle or WS_EX_TOOLWINDOW) and (not WS_EX_APPWINDOW);
+end;
+
+procedure TncEngineHostApp.WndProc(var Message: TMessage);
+var anchor: TPoint;
+begin
+    if (Message.Msg >= $C000) and (Message.Msg = get_nc_show_symbols_message) then
+    begin
+        if (m_host <> nil) and GetCursorPos(anchor) then
+            m_host.show_symbol_panel(HWND(Message.WParam), anchor);
+        Message.Result := 0;
+        Exit;
+    end;
+    inherited;
 end;
 
 constructor TncEngineHostApp.Create(AOwner: TComponent);

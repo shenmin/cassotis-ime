@@ -211,6 +211,18 @@ This file lists third-party software/data used by Cassotis IME and the related l
   - The emoji are drawn in colour with the system's Segoe UI Emoji font
     through Direct2D and DirectWrite; no font is shipped.
 
+## 12) Candidate Window Skin Artwork
+
+- Component: the illustrations of the candidate window's five skins
+  (`src/ui/skins/*.png`: tea-sprig 新茗, peach-blossom 花信, moon-ridge 月岭,
+  blue-sail 晴帆, gilt-fans 鎏金; `[appearance] candidate_color_scheme`).
+- Source: generated for this project with GPT-6.3-Astra, an image model.
+- License: part of Cassotis IME, under the same terms as the project.
+- Notes:
+  - The images are compiled into the resources of the engine host and the tray
+    host (`tools/cassotis_ime_tray_host_mark.rc`); no image file is installed
+    or read at run time.
+
 ## GPL-3.0 Notice
 
 This project is licensed under GPL-3.0. The redistributed third-party items listed above are generally GPL-compatible:

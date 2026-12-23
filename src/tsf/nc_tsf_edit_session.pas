@@ -69,6 +69,9 @@ type
         m_line_height_ref: PInteger;
         m_start_ref: PPoint;
         m_start_valid_ref: PBoolean;
+        // The composition a session that ends one was asked to end (nil
+        // when there was none).
+        m_end_target: ITfComposition;
         function start_composition(const ec: TfEditCookie): Boolean;
         function update_composition_text(const ec: TfEditCookie): Boolean;
         function end_composition(const ec: TfEditCookie): Boolean;
@@ -1455,6 +1458,9 @@ begin
     m_line_height_ref := line_height_ref;
     m_start_ref := start_ref;
     m_start_valid_ref := start_valid_ref;
+    m_end_target := nil;
+    if (text = '') and (composition_ref <> nil) then
+        m_end_target := composition_ref^;
 end;
 
 function TncCompositionEditSession.start_composition(const ec: TfEditCookie): Boolean;
@@ -1539,6 +1545,15 @@ var
     range: ITfRange;
 begin
     if (m_composition_ref = nil) or (m_composition_ref^ = nil) then
+    begin
+        Result := True;
+        Exit;
+    end;
+    // A session asked to end a composition ends that one only: granted later
+    // (TF_S_ASYNC), it may find the composition ended already and another
+    // one started, which it leaves alone. Without a composition when asked
+    // it ends the one it finds (an end queued behind a start).
+    if (m_end_target <> nil) and (m_composition_ref^ <> m_end_target) then
     begin
         Result := True;
         Exit;

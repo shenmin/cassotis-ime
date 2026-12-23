@@ -15,6 +15,7 @@ uses
     nc_shortcut,
     nc_engine_intf,
     nc_candidate_window,
+    nc_symbol_panel,
     nc_mode_hint_policy,
     nc_mode_hint_window,
     nc_candidate_paging,
@@ -74,6 +75,7 @@ type
         m_selection_window: HWND;
         m_selection_epoch: UInt64;
         m_click: TncCandidateClick;
+        m_panel_symbol: string;
         m_pending_candidate_caret: TPoint;
         m_pending_candidate_has_caret: Boolean;
         m_pending_candidate_line_height: Integer;
@@ -247,6 +249,8 @@ type
         m_input_epochs: TncInputEpochs;
         // The label beside the caret, shared by every session (UI thread).
         m_mode_hint_window: TncModeHintWindow;
+        m_symbol_panel: TncSymbolPanel;
+        function insert_symbol(const text: string): Boolean;
         function admit_input_epoch_locked(const session_id: string; const input_epoch: UInt64;
             const command: string): TncInputEpochDecision;
         function admit_reset_locked(const session_id: string; const input_epoch: UInt64): Boolean;
@@ -309,6 +313,7 @@ type
         function set_dictionary_variant(const session_id: string; const dictionary_variant: TncDictionaryVariant): Boolean;
         function get_active(out active: Boolean): Boolean;
         function set_active(const session_id: string; const active: Boolean): Boolean;
+        procedure show_symbol_panel(const target: HWND; const anchor: TPoint);
         function release_session(const session_id: string): Boolean;
         function reload_config_now: Boolean;
         function clear_user_dictionary(const session_id: string): Boolean;
@@ -377,6 +382,7 @@ type
     end;
 
 const
+    c_panel_insert_slot = -3;
     c_pipe_in_buffer = 65536;
     c_pipe_out_buffer = 65536;
     c_default_offset = 20;
@@ -1084,6 +1090,8 @@ begin
     m_owner.m_lock.Acquire;
     try
         if (generation <> m_candidate_selection_generation) or m_release_requested then Exit;
+        if (candidate_index = c_nc_symbol_panel_slot) and
+            (m_one_key_completion.source <> okcs_symbol_panel) then Exit;
         if m_selection_window <> 0 then
         begin
             token := m_click.queue(generation, m_selection_epoch, GetTickCount64,
@@ -1092,7 +1100,8 @@ begin
                 token, LPARAM(GetForegroundWindow)) then Result := ccr_dispatched
             else m_click.cancel;
         end
-        else if prepare_candidate_selection(page_index, candidate_index, generation) then
+        else if (candidate_index = c_nc_symbol_panel_slot) or
+            prepare_candidate_selection(page_index, candidate_index, generation) then
             Result := ccr_prepared;
     finally
         m_owner.m_lock.Release;
@@ -1900,6 +1909,7 @@ begin
             m_maintenance_thread := nil;
         end;
     end;
+    FreeAndNil(m_symbol_panel);
     FreeAndNil(m_mode_hint_window);
     FreeAndNil(m_tab_settler);
     FreeAndNil(m_program_modes);
@@ -3047,6 +3057,10 @@ const
 var
     session: TncHostSession;
     click_page, click_slot: Integer;
+    effective_key: Word;
+    panel_symbol: string;
+    symbol_target: HWND;
+    symbol_anchor: TPoint;
     candidates: TncCandidateList;
     one_key_completion: TncOneKeyCompletion;
     page_index: Integer;
@@ -3082,6 +3096,8 @@ var
     has_candidate_anchor: Boolean;
     session_instance_id: UInt64;
 begin
+    effective_key := key_code;
+    symbol_target := 0;
     handled := False;
     commit_text := '';
     display_text := '';
@@ -3166,7 +3182,18 @@ begin
             if (selection_window = 0) or (selection_window <> session.m_selection_window) or
                 not session.m_click.consume(selection_token, session.m_candidate_selection_generation,
                     input_epoch, GetTickCount64, click_page, click_slot) then Exit(False);
-            if not session.prepare_candidate_selection(click_page, click_slot,
+            if click_slot = c_nc_symbol_panel_slot then
+            begin
+                if session.m_one_key_completion.source <> okcs_symbol_panel then Exit(False);
+                effective_key := nc_one_key_completion_key_code(session.engine.config.one_key_completion_key);
+            end
+            else if click_slot = c_panel_insert_slot then
+            begin
+                panel_symbol := session.m_panel_symbol;
+                session.m_panel_symbol := '';
+                if panel_symbol = '' then Exit(False);
+            end
+            else if not session.prepare_candidate_selection(click_page, click_slot,
                 session.m_candidate_selection_generation) then Exit(False);
         end
         else
@@ -3183,7 +3210,21 @@ begin
         if (punctuation_preceding_char >= 0) and
             (punctuation_preceding_char <= High(Word)) then
             session.engine.set_punctuation_preceding_char(Char(punctuation_preceding_char));
-        handled := session.engine.process_key(key_code, key_state);
+        if panel_symbol <> '' then
+            handled := session.engine.process_panel_symbol(panel_symbol)
+        else
+            handled := session.engine.process_key(effective_key, key_state);
+        if handled and session.engine.symbol_panel_requested then
+        begin
+            symbol_target := GetForegroundWindow;
+            if session.has_caret then
+            begin
+                symbol_anchor := session.last_caret;
+                Inc(symbol_anchor.Y, session.caret_line_height + 4);
+            end
+            else
+                GetCursorPos(symbol_anchor);
+        end;
         process_elapsed_ms := Int64(GetTickCount64 - process_start_tick);
 
         config := session.engine.config;
@@ -3370,6 +3411,12 @@ begin
                 queued_session.hide_candidate_window;
             end);
     end;
+    if symbol_target <> 0 then
+        TThread.Queue(nil,
+            procedure
+            begin
+                show_symbol_panel(symbol_target, symbol_anchor);
+            end);
     if queue_candidate_apply then
     begin
         TThread.Queue(nil,
@@ -4132,6 +4179,51 @@ begin
                     queued_source, queued_score, queued_generation);
             end);
     end;
+end;
+
+procedure TncEngineHost.show_symbol_panel(const target: HWND; const anchor: TPoint);
+var
+    scheme: Integer;
+    traditional: Boolean;
+begin
+    if (target = 0) or (target <> GetForegroundWindow) then Exit;
+    m_lock.Acquire;
+    try
+        scheme := m_config.candidate_color_scheme;
+        traditional := m_config.dictionary_variant = dv_traditional;
+    finally
+        m_lock.Release;
+    end;
+    if m_symbol_panel = nil then
+    begin
+        m_symbol_panel := TncSymbolPanel.Create(nil);
+        m_symbol_panel.on_pick := insert_symbol;
+    end;
+    m_symbol_panel.open_at(target, anchor, scheme, traditional);
+end;
+
+function TncEngineHost.insert_symbol(const text: string): Boolean;
+var
+    id: string;
+    session: TncHostSession;
+begin
+    // A right-click over a composition must go through the same TSF document,
+    // epoch and generation checks as a click on a numbered candidate.
+    m_lock.Acquire;
+    try
+        for id in m_active_sessions.Keys do
+            if m_sessions.TryGetValue(id, session) and session.has_candidates then
+            begin
+                if (session.m_selection_window = 0) or
+                    not m_symbol_panel.target_is_current then Exit(False);
+                session.m_panel_symbol := text;
+                Exit(session.handle_prepare_candidate(0, c_panel_insert_slot,
+                    session.candidate_selection_generation) = ccr_dispatched);
+            end;
+    finally
+        m_lock.Release;
+    end;
+    Result := m_symbol_panel.send_literal(text);
 end;
 
 procedure TncEngineHost.show_mode_hint(const point: TPoint; const line_height: Integer;

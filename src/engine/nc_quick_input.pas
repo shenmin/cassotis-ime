@@ -54,6 +54,7 @@ function nc_quick_address_candidates(const text: string;
     const completions: TArray<string>): TncCandidateList;
 function nc_quick_number_key(const key_code: Word; const state: TncKeyState;
     out ch: Char): Boolean;
+function nc_symbol_panel_title(const traditional: Boolean): string;
 function nc_quick_input_command(const text: string): string;
 function nc_quick_input_commit(const query: string; const candidate: TncCandidate;
     const previous: TncCandidateList; const traditional: Boolean;
@@ -82,6 +83,11 @@ const
     // b and no syllable begins cz, so the keys after u never begin so.
     c_stroke_command = 'bh';
     c_component_command = 'cz';
+
+function nc_symbol_panel_title(const traditional: Boolean): string;
+begin
+    if traditional then Result := '符號大全' else Result := '符号大全';
+end;
 
 function nc_quick_input_command(const text: string): string;
 begin

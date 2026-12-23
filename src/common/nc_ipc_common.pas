@@ -10,6 +10,7 @@ const
     c_nc_open_settings_message_name = 'CassotisIme.OpenSettings.v1';
     // The window class of the tray host's hidden form, which owns the menu.
     c_nc_tray_host_window_class = 'TncTrayHost';
+    c_nc_engine_host_window_class = 'TncEngineHostApp';
 
 function encode_ipc_text(const value: string): string;
 function decode_ipc_text(const value: string): string;
@@ -22,6 +23,7 @@ function get_nc_inactive_event: string;
 function get_nc_open_settings_message: Cardinal;
 function get_nc_candidate_click_message: Cardinal;
 function get_nc_show_tray_menu_message: Cardinal;
+function get_nc_show_symbols_message: Cardinal;
 
 implementation
 
@@ -37,6 +39,7 @@ var
     g_open_settings_message: Cardinal = 0;
     g_candidate_click_message: Cardinal = 0;
     g_show_tray_menu_message: Cardinal = 0;
+    g_show_symbols_message: Cardinal = 0;
 
 function get_process_scope_suffix: string;
 var
@@ -103,6 +106,13 @@ begin
     if g_candidate_click_message = 0 then
         g_candidate_click_message := RegisterWindowMessage('CassotisIme.CandidateClick.v1');
     Result := g_candidate_click_message;
+end;
+
+function get_nc_show_symbols_message: Cardinal;
+begin
+    if g_show_symbols_message = 0 then
+        g_show_symbols_message := RegisterWindowMessage('CassotisIme.ShowSymbols.v1');
+    Result := g_show_symbols_message;
 end;
 
 function get_nc_show_tray_menu_message: Cardinal;

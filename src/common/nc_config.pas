@@ -435,27 +435,20 @@ begin
     end;
 end;
 
+const
+    // Keep the original six indices for configurations saved as numbers.
+    c_candidate_scheme_names: array[c_min_candidate_color_scheme..c_max_candidate_color_scheme] of string = (
+        'clear-white', 'moon-white', 'celadon', 'clear-blue', 'pine-ink', 'indigo-night',
+        'tea-sprig', 'peach-blossom', 'moon-ridge', 'blue-sail', 'gilt-fans');
+
 function candidate_color_scheme_to_text(const value: Integer): string;
 begin
-    case clamp_candidate_color_scheme(value) of
-        1:
-            Result := 'moon-white';
-        2:
-            Result := 'celadon';
-        3:
-            Result := 'clear-blue';
-        4:
-            Result := 'pine-ink';
-        5:
-            Result := 'indigo-night';
-    else
-        Result := 'clear-white';
-    end;
+    Result := c_candidate_scheme_names[clamp_candidate_color_scheme(value)];
 end;
 
 function parse_candidate_color_scheme_text(const value: string; const default_value: Integer): Integer;
 var
-    numeric_value: Integer;
+    numeric_value, scheme: Integer;
     normalized_value: string;
 begin
     normalized_value := Trim(value);
@@ -471,34 +464,10 @@ begin
         Exit;
     end;
 
-    if SameText(normalized_value, 'moon-white') then
-    begin
-        Result := 1;
-    end
-    else if SameText(normalized_value, 'celadon') then
-    begin
-        Result := 2;
-    end
-    else if SameText(normalized_value, 'clear-blue') then
-    begin
-        Result := 3;
-    end
-    else if SameText(normalized_value, 'pine-ink') then
-    begin
-        Result := 4;
-    end
-    else if SameText(normalized_value, 'indigo-night') then
-    begin
-        Result := 5;
-    end
-    else if SameText(normalized_value, 'clear-white') then
-    begin
-        Result := 0;
-    end
-    else
-    begin
-        Result := clamp_candidate_color_scheme(default_value);
-    end;
+    for scheme := Low(c_candidate_scheme_names) to High(c_candidate_scheme_names) do
+        if SameText(normalized_value, c_candidate_scheme_names[scheme]) then
+            Exit(scheme);
+    Result := clamp_candidate_color_scheme(default_value);
 end;
 
 function contains_damaged_text_marker(const value: string): Boolean;

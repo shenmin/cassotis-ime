@@ -470,6 +470,12 @@ type
         // character after top1_text is asked for, and shown at the share a
         // syllable being typed needs (c_char_lm_partial_min_probability).
         sure_next_only: Boolean;
+        // top1_text (partial_base_text) is a phrase the short-phrase gate kept
+        // off the page (short_phrase_hidden_first): the answers fill the Tab
+        // area but never take the place of a completion of the dictionary's
+        // (dictionary_hint_gives_way).
+        pieced_base: Boolean;
+        partial_base_pieced: Boolean;
         // The complete syllables of the input (at most c_char_lm_reading_syllables)
         // and the dictionary's characters of each, heaviest first: the worker
         // reads them itself after the text before the input
@@ -487,6 +493,8 @@ type
         text: string;
         path: string;
         anchor_path: string;
+        // A phrase the short-phrase gate kept off the page.
+        pieced: Boolean;
     end;
 
     { The LM one-key completion rerank, run off the keystroke path: the engine
@@ -700,6 +708,7 @@ type
         m_config: TncEngineConfig;
         m_composition_text: string;
         m_quick_input: TncQuickInputState;
+        m_symbol_panel_requested: Boolean;
         // The Wubi/pinyin mixed scheme: the code table (shared, not owned),
         // whether m_candidates are a page of Wubi entries alone, the code
         // whose entries stand before pinyin's page, and the letters left in
@@ -1043,6 +1052,13 @@ type
         // The short-phrase stage's answer for the input it was asked about.
         m_short_phrase_key, m_short_phrase_debug: string;
         m_short_phrase_refused_key: string;
+        m_short_phrase_gate: Boolean;
+        // The stage's phrases of m_short_phrase_key stayed off the page (the
+        // gate): Tab still starts from them (short_phrase_hidden_first).
+        m_short_phrase_hidden: Boolean;
+        // and the keys spell no entry (a tail or a rare entry the stage
+        // weighed): only then does Tab start from the phrase.
+        m_short_phrase_hidden_base: Boolean;
         // What the shared LM said of a syllable's characters after a context
         // (order_single_chars_by_lm), for the input and context of key.
         m_single_char_lm_key: string;
@@ -1164,7 +1180,9 @@ type
         procedure begin_dictionary_reads;
         procedure end_dictionary_reads;
         procedure debug_set_composition_text_unbatched(const text: string);
-        function process_key_unbatched(const key_code: Word; const key_state: TncKeyState): Boolean;
+        function symbol_menu_active: Boolean;
+        function process_key_unbatched(const key_code: Word; const key_state: TncKeyState;
+            const panel_symbol: string = ''): Boolean;
         function get_candidates_unbatched: TncCandidateList;
         function debug_query_one_key_completion_unbatched(const query_text: string;
             const left_context: string): TncOneKeyCompletion;
@@ -1356,6 +1374,7 @@ type
         function get_query_prefix_for_segment_path(const encoded_path: string): string;
         // The text a Tab continuation starts from for a first visible text.
         function get_tab_start_text(const visible_text: string): string;
+        function short_phrase_hidden_first(out text, path: string): Boolean;
         // The short-phrase stage's second start for that text, or ''.
         function get_tab_second_text(const visible_text: string; out path: string): string;
         function get_segment_path_for_candidate(const candidate: TncCandidate;
@@ -1484,7 +1503,7 @@ type
         function replaces_memory_hint(const text: string): Boolean;
         function dictionary_hint_gives_way(const text: string;
             const typed_chars: Integer; const confidence: Double;
-            const context_text: string): Boolean;
+            const context_text: string; const pieced: Boolean = False): Boolean;
         function accept_one_key_completion: Boolean;
         function one_key_completion_word(out word_text, word_pinyin: string): Boolean;
         function accept_one_key_completion_word: Boolean;
@@ -1664,6 +1683,8 @@ type
             const scale_percent: Integer = 100);
         procedure debug_set_composition_text(const text: string);
         function process_key(const key_code: Word; const key_state: TncKeyState): Boolean;
+        function process_panel_symbol(const text: string): Boolean;
+        property symbol_panel_requested: Boolean read m_symbol_panel_requested;
         function get_candidates: TncCandidateList;
         function get_candidate_page_snapshot(const page_index: Integer): TncCandidateList;
         function activate_candidate_page(const page_index, selected_index: Integer): Boolean;
@@ -1680,6 +1701,10 @@ type
         // this key (-1: not asked).
         property debug_tab_typed_share: Double read m_debug_typed_share;
         property debug_tab_answer: string read m_debug_tab_answer;
+        // Tests only: the short-phrase stage's gate on its phrases (on by
+        // default; tests of the stage's other rules give it a model whose
+        // scores mean nothing to the gate).
+        property short_phrase_gate: Boolean read m_short_phrase_gate write m_short_phrase_gate;
         function get_long_neural_completion_request(
             out request: TncLongNeuralCompletionRequest): Boolean;
         function apply_long_neural_completion(
@@ -1780,6 +1805,7 @@ uses
     nc_tab_exact_fallback,
     nc_word_frequency_evidence,
     nc_long_repair_gate_gbdt,
+    nc_short_phrase_gate_gbdt,
     nc_log;
 
 const
@@ -2279,6 +2305,7 @@ constructor TncEngine.create(const config: TncEngineConfig;
 begin
     inherited create;
     m_config := config;
+    m_short_phrase_gate := True;
     reload_custom_phrases;
     m_defer_optional_dictionary_models :=
         defer_optional_dictionary_models;
@@ -4396,6 +4423,32 @@ begin
         Result := m_short_phrase_tab_text;
 end;
 
+// The first phrase the short-phrase stage chose for this input where the gate
+// kept its phrases off the page (2026-12-23). The page shows what the
+// dictionary gives, a word with the rest of the keys behind it, which no
+// continuation starts from; Tab starts where it would have started had the
+// phrase been shown: with the gate's choice taken for Tab as well, official
+// long Tab lost 84 hits of 3,983 (whole sentences 199 -> 196), every one an
+// input of four or five syllables whose right phrase the gate had refused
+// (我们应提前, 他立刻清醒), against 79 it gained. Not where the keys spell a
+// word of the dictionary's or the user's, which the page then shows (the
+// user, 2026-12-23: "如果有真正的词，不能被自造词挤掉"); and what Tab answers
+// from such a phrase never takes a completion of the dictionary's place
+// (dictionary_hint_gives_way).
+function TncEngine.short_phrase_hidden_first(out text, path: string): Boolean;
+begin
+    text := '';
+    path := '';
+    Result := m_short_phrase_hidden_base and (Length(m_short_phrase_texts) > 0) and
+        (Length(m_short_phrase_paths) = Length(m_short_phrase_texts)) and
+        (Pos(m_composition_text + #0 + m_last_lookup_key + #0, m_short_phrase_key) = 1);
+    if Result then
+    begin
+        text := m_short_phrase_texts[0];
+        path := m_short_phrase_paths[0];
+    end;
+end;
+
 function TncEngine.get_tab_second_text(const visible_text: string; out path: string): string;
 var
     validated: TncValidatedRepairPath;
@@ -5219,6 +5272,7 @@ end;
 
 procedure TncEngine.reset(const preserve_document_context: Boolean);
 begin
+    m_symbol_panel_requested := False;
     m_raw_input_candidate := '';
     set_raw_input_selected_by_user(False);
     m_quick_input.clear;
@@ -7783,6 +7837,7 @@ var
     previous, completion: TncOneKeyCompletion;
     syllables: TncPinyinParseResult;
     query_key, visible_key, visible_top: string;
+    hidden_text, hidden_path: string;
     score, idx: Integer;
 begin
     // build_candidates prepares the long completion from the internal ranking;
@@ -7805,6 +7860,9 @@ begin
         Exit;
     syllables := get_effective_compact_pinyin_syllables(m_composition_text, False);
     visible_top := '';
+    if short_phrase_hidden_first(hidden_text, hidden_path) then
+        visible_top := get_tab_start_text(hidden_text)
+    else
     for idx := 0 to High(m_visible_candidates_cache) do
         if not (m_visible_candidates_cache[idx].source in [cs_emoji, cs_custom_phrase]) and
             (Trim(m_visible_candidates_cache[idx].comment) = '') and
@@ -7900,6 +7958,9 @@ type
         score: Integer;
     end;
 var
+    hidden_text, hidden_path: string;
+    hidden_reading: TncCandidate;
+    hidden_base: Boolean;
     typed_texts: TArray<string>;
     rereads: TArray<Boolean>;
     completion_candidates: TncCandidateList;
@@ -8362,6 +8423,7 @@ begin
     completion := Default(TncOneKeyCompletion);
     completion_score := Low(Integer);
     Result := False;
+    hidden_base := False;
     completion_candidates := m_candidates;
     completion_sources := nil;
     corrected_prefix := False;
@@ -8376,6 +8438,16 @@ begin
         (Length(m_visible_candidates_cache) = Length(m_visible_candidate_source_indices_cache)) then
     begin
         completion_candidates := visible_page_readings(completion_sources);
+        if short_phrase_hidden_first(hidden_text, hidden_path) and (Length(completion_candidates) > 0) then
+        begin
+            hidden_reading := completion_candidates[0];
+            hidden_reading.text := hidden_text;
+            hidden_reading.comment := '';
+            completion_candidates := [hidden_reading] + completion_candidates;
+            completion_sources := [-1] + completion_sources;
+            remember_segment_path_for_candidate(hidden_text, '', hidden_path);
+            hidden_base := True;
+        end;
         if Trim(completion_candidates[0].comment) = '' then
             tab_second_text := get_tab_second_text(Trim(completion_candidates[0].text),
                 tab_second_path);
@@ -8527,6 +8599,7 @@ begin
         m_long_neural_completion_request.context_text := tab_left_text;
         m_long_neural_completion_request.top1_text :=
             Trim(completion_candidates[top_index].text);
+        m_long_neural_completion_request.pieced_base := hidden_base and (top_index = 0);
         m_long_neural_completion_request.top1_path := top_path;
         m_long_neural_completion_request.top1_anchor_path :=
             top1_anchor_path;
@@ -142475,7 +142548,10 @@ var
     items: TncCandidateList;
     scores, plain_scores, corrected_scores: TArray<Single>;
     judged, misread, named: Boolean;
-    best_plain: Single;
+    best_plain, unit_lead: Single;
+    // The draft that reads the syllables before a particle unit as their word
+    // took the first place (content_before_particle).
+    unit_held: Boolean;
     best_index: Integer;
     order: TArray<Integer>;
     context, lm_context, key, draft, corrected, aligned, spelled, top_text: string;
@@ -142497,6 +142573,16 @@ var
     entry_frequency: Integer;
     rare_entries, tail_entries: TArray<string>;
     first_at: Integer;
+    gate_score: Double;
+    hidden: Boolean;
+    // The shared LM's own scores of the texts the stage's calls scored, as
+    // the calls gave them (before the stage's costs and bonuses): with the
+    // comma behind (raw_clause) and without (raw_plain). The gate reads them
+    // instead of asking again: a text with the comma ends in a leaf that the
+    // model's cache does not keep, and asked again it ran the text's last
+    // token again (8 to 9 ms a key of the validation clauses).
+    raw_clause_texts, raw_plain_texts: TArray<string>;
+    raw_clause_values, raw_plain_values: TArray<Single>;
 
     function is_tail_entry(const text: string): Boolean;
     var k: Integer;
@@ -142504,6 +142590,14 @@ var
         Result := False;
         for k := 0 to High(tail_entries) do
             if tail_entries[k] = text then Exit(True);
+    end;
+
+    // Whether a syllable is one a modal particle is typed with.
+    function is_particle_syllable(const syllable: string): Boolean;
+    begin
+        Result := (syllable = 'ma') or (syllable = 'ba') or (syllable = 'ne') or
+            (syllable = 'a') or (syllable = 'ya') or (syllable = 'la') or
+            (syllable = 'o') or (syllable = 'wa') or (syllable = 'bei');
     end;
 
     function span_key(const start, count: Integer): string;
@@ -142575,6 +142669,35 @@ var
         end;
         if rank < Length(words[start][count]) then Result := words[start][count][rank]
         else Result := '';
+    end;
+
+    // The keys typed as a clause and its particle unit: the last syllable a
+    // particle's, with le before it or not (lema as 了吗, ba as 吧). Where the
+    // syllables before the unit, two to four of them, are the key of a
+    // dictionary entry, their number (0 otherwise), in the current reading.
+    function content_before_particle: Integer;
+    var size: Integer;
+        entries: TncCandidateList;
+    begin
+        Result := 0;
+        if (units < 3) or not is_particle_syllable(keys[units - 1]) then Exit;
+        size := units - 1;
+        if keys[size - 1] = 'le' then Dec(size);
+        if (size < 2) or (size > c_longest_word) or (nth_word(0, size, 0) = '') then Exit;
+        // A span of three syllables or more has the corpus transitions' paths
+        // for words where it has no entry: they are no word of the key.
+        if (size >= 3) and not m_dictionary.lookup_isolated_exact_component(span_key(0, size), entries) then
+            Exit;
+        Result := size;
+    end;
+
+    // Whether a text reads the syllables before such a unit as the heaviest
+    // word of their key, in the current reading.
+    function reads_content_word(const text: string): Boolean;
+    var size: Integer;
+    begin
+        size := content_before_particle;
+        Result := (size > 0) and (Copy(text, 1, size) = nth_word(0, size, 0));
     end;
 
     // A draft with the characters of its words of the highest weight (the
@@ -143221,9 +143344,330 @@ var
             existing, page_size, complete_limit);
         Result := True;
     end;
+    // A shown text's words: a draft's cut, else the words of the path it was
+    // shown with, else the text as one word.
+    function phrase_cut(const text: string): TArray<string>;
+    var d, p: Integer; parts: TArray<string>;
+    begin
+        for d := 0 to High(drafts) do
+            if (drafts[d] = text) and (d < Length(draft_parts)) then Exit(draft_words(d));
+        for p := 0 to High(shown) do
+            if (shown[p] = text) and (p < Length(shown_paths)) then
+            begin
+                parts := shown_paths[p].Split([#3]);
+                if string.Join('', parts) = text then Exit(parts);
+            end;
+        Result := [text];
+    end;
+
+    function raw_score(const texts: TArray<string>; const values: TArray<Single>; const text: string;
+        out value: Single): Boolean;
+    var q: Integer;
+    begin
+        for q := 0 to High(texts) do
+            if texts[q] = text then
+            begin
+                value := values[q];
+                Exit(True);
+            end;
+        value := 0;
+        Result := False;
+    end;
+
+    // The gate's score (log-odds) of the first phrase (nc_short_phrase_gate_gbdt,
+    // 2026-12-23; the user: "这些无根据的拼凑词出现，仍然是问题，要设法杜绝", of
+    // 句服从 for "jufucong" and 举止行 for "juzhixing", phrases pieced from words
+    // that no one writes). The features are those of
+    // tools/train_short_phrase_gate_gbdt.py in its order: the phrase's length
+    // and cut, the shared LM's scores after the stage's context (as a clause,
+    // without the comma, the comma itself, the first word; per character), its
+    // clause score's lead over the other texts the stage scored (the shown ones
+    // and its six best drafts), the transitions' vouching, whether it is a
+    // draft, its deficit, an empty context, and the word frequencies of its
+    // words. The texts are those of the stage's call, so the call runs no
+    // graph (Language Model Calls). A phrase the gate cannot score passes.
+    function phrase_gate_score(const text: string): Double;
+    var
+        gate_context, gate_line: string;
+        subjects_local, texts_local, cut_local: TArray<string>;
+        scores_local, wanted: TArray<Single>;
+        known: array[0..63] of Boolean;
+        values: array[0..c_short_phrase_gate_feature_count - 1] of Double;
+        k, d, n, count_local, at, general_score, conversation_score: Integer;
+        best_other, clause_value, plain_value, start_value: Double;
+        general_min, conversation_min: Integer;
+        is_draft: Boolean;
+
+        function contains_local(const list: TArray<string>; const item: string): Boolean;
+        var q: Integer;
+        begin
+            for q := 0 to High(list) do
+                if list[q] = item then Exit(True);
+            Result := False;
+        end;
+    begin
+        Result := 1e9;
+        if (m_char_lm = nil) or not m_char_lm.char_lm_ready or (text = '') then Exit;
+        gate_context := m_segment_left_context;
+        if gate_context = '' then gate_context := m_external_left_context;
+        if gate_context = '' then gate_context := m_left_context;
+        values[13] := Ord(gate_context = '');
+        if gate_context = '' then gate_context := c_clause_end;
+        subjects_local := [text];
+        for k := 0 to High(shown) do
+            if not contains_local(subjects_local, shown[k]) then subjects_local := subjects_local + [shown[k]];
+        if scored > 0 then
+            for k := 0 to Min(5, High(order)) do
+                if not contains_local(subjects_local, drafts[order[k]]) then
+                    subjects_local := subjects_local + [drafts[order[k]]];
+        cut_local := phrase_cut(text);
+        // A draft without a cut (about one in a thousand) passes, as the
+        // trainer leaves such phrases out.
+        if (Length(cut_local) = 0) or (Length(subjects_local) + 2 > Length(known)) then Exit;
+        // The scores the stage's calls gave (raw_clause, raw_plain); a call
+        // asks for the rest, mostly the first word, whose tokens are those of
+        // the drafts and run nothing.
+        SetLength(wanted, Length(subjects_local) + 2);
+        texts_local := nil;
+        for k := 0 to High(subjects_local) do
+            if not raw_score(raw_clause_texts, raw_clause_values, subjects_local[k], wanted[k]) then
+            begin
+                wanted[k] := -Length(texts_local) - 1;
+                texts_local := texts_local + [subjects_local[k] + c_clause_end];
+                known[k] := False;
+            end
+            else known[k] := True;
+        k := Length(subjects_local);
+        known[k] := raw_score(raw_plain_texts, raw_plain_values, text, wanted[k]);
+        if not known[k] then
+        begin
+            wanted[k] := -Length(texts_local) - 1;
+            texts_local := texts_local + [text];
+        end;
+        known[k + 1] := False;
+        wanted[k + 1] := -Length(texts_local) - 1;
+        texts_local := texts_local + [cut_local[0]];
+        try
+            count_local := m_char_lm.score_texts(gate_context, texts_local, Length(texts_local), 128,
+                scores_local);
+        except
+            count_local := 0;
+        end;
+        if (count_local <> Length(texts_local)) or (Length(scores_local) <> Length(texts_local)) then Exit;
+        for k := 0 to High(wanted) do
+            if not known[k] then wanted[k] := scores_local[Round(-wanted[k]) - 1];
+        clause_value := wanted[0];
+        best_other := -1e30;
+        for k := 1 to High(subjects_local) do
+            best_other := Max(best_other, wanted[k]);
+        plain_value := wanted[Length(subjects_local)];
+        start_value := wanted[Length(subjects_local) + 1];
+        n := Length(text);
+        values[0] := n;
+        values[1] := Length(cut_local);
+        values[2] := 0;
+        for k := 0 to High(cut_local) do
+            if Length(cut_local[k]) = 1 then values[2] := values[2] + 1;
+        values[3] := clause_value / n;
+        values[4] := plain_value / n;
+        values[5] := clause_value - plain_value;
+        values[6] := start_value / Max(1, Length(cut_local[0]));
+        if Length(subjects_local) > 1 then values[7] := clause_value - best_other
+        else values[7] := c_short_phrase_gate_missing;
+        is_draft := False;
+        values[8] := c_short_phrase_gate_missing;
+        values[12] := c_short_phrase_gate_missing;
+        if scored > 0 then
+            for d := 0 to High(order) do
+                if drafts[order[d]] = text then
+                begin
+                    is_draft := True;
+                    if order[d] < Length(deficits) then
+                    begin
+                        values[8] := Ord(vouched[order[d]]);
+                        values[12] := deficits[order[d]];
+                    end;
+                    Break;
+                end;
+        values[9] := Ord(Length(cut_local[0]) = 1);
+        values[10] := Ord(Length(cut_local[High(cut_local)]) = 1);
+        values[11] := Ord(is_draft);
+        general_min := MaxInt;
+        conversation_min := MaxInt;
+        for k := 0 to High(cut_local) do
+            if Length(cut_local[k]) > 1 then
+            begin
+                general_score := m_dictionary.get_word_frequency_score(cut_local[k]);
+                conversation_score := m_dictionary.get_conversation_frequency_score(cut_local[k]);
+                general_min := Min(general_min, general_score);
+                conversation_min := Min(conversation_min, conversation_score);
+            end;
+        if general_min = MaxInt then
+        begin
+            values[14] := c_short_phrase_gate_missing;
+            values[15] := c_short_phrase_gate_missing;
+        end
+        else
+        begin
+            values[14] := general_min;
+            values[15] := conversation_min;
+        end;
+        at := High(cut_local);
+        if Length(cut_local[0]) > 1 then values[16] := m_dictionary.get_word_frequency_score(cut_local[0])
+        else values[16] := c_short_phrase_gate_missing;
+        if Length(cut_local[at]) > 1 then values[17] := m_dictionary.get_word_frequency_score(cut_local[at])
+        else values[17] := c_short_phrase_gate_missing;
+        Result := nc_short_phrase_gate_score(values);
+        if Assigned(nc_char_lm_short_trace) then
+        begin
+            gate_line := 'PGATE' + #9 + key + #9 + text + #9 +
+                FormatFloat('0.######', Result, TFormatSettings.Invariant);
+            for k := 0 to High(values) do
+                gate_line := gate_line + #9 + FormatFloat('0.######', values[k], TFormatSettings.Invariant);
+            nc_char_lm_short_trace(gate_line);
+        end;
+    end;
+
+    // The study of pieced phrases (2026-12-23): with the short runner's trace
+    // on (CASSOTIS_SHORT_TRACE), each run of the stage writes a PHRASE line:
+    // the key, whether the context was empty, the texts shown, and for each
+    // of them and of the six best drafts its cut and the shared LM's scores
+    // after the same context: as a clause (with the comma) and without it,
+    // the prefixes at its word boundaries, each word after the first on its
+    // own and the rest after the first word on its own. Diagnostic only: the
+    // extra call changes no choice.
+    procedure trace_phrases;
+    var
+        subjects, extra, cut_local: TArray<string>;
+        extra_scores: TArray<Single>;
+        positions: TDictionary<string, Integer>;
+        line, item, prefix_local, trace_context: string;
+        k, w, extra_count, rank_local, shown_local: Integer;
+        prefix_scores, word_scores: string;
+        free_local: Boolean;
+        fs: TFormatSettings;
+
+        procedure need(const text: string);
+        begin
+            if (text <> '') and not positions.ContainsKey(text) then
+            begin
+                positions.Add(text, Length(extra));
+                extra := extra + [text];
+            end;
+        end;
+
+        function index_in(const text: string; const list: TArray<string>): Integer;
+        var p: Integer;
+        begin
+            for p := 0 to High(list) do
+                if list[p] = text then Exit(p);
+            Result := -1;
+        end;
+
+        function value(const text: string): string;
+        var p: Integer;
+        begin
+            if positions.TryGetValue(text, p) and (p < Length(extra_scores)) then
+                Result := FormatFloat('0.###', extra_scores[p], fs)
+            else
+                Result := 'nan';
+        end;
+    begin
+        if not Assigned(nc_char_lm_short_trace) or (m_char_lm = nil) or
+            not m_char_lm.char_lm_ready then Exit;
+        fs := TFormatSettings.Invariant;
+        trace_context := m_segment_left_context;
+        if trace_context = '' then trace_context := m_external_left_context;
+        if trace_context = '' then trace_context := m_left_context;
+        free_local := trace_context = '';
+        if free_local then trace_context := c_clause_end;
+        subjects := Copy(shown, 0, Length(shown));
+        if scored > 0 then
+            for k := 0 to Min(5, High(order)) do
+                if index_in(drafts[order[k]], subjects) < 0 then
+                    subjects := subjects + [drafts[order[k]]];
+        positions := TDictionary<string, Integer>.Create;
+        try
+            extra := nil;
+            for k := 0 to High(subjects) do
+            begin
+                cut_local := phrase_cut(subjects[k]);
+                need(subjects[k] + c_clause_end);
+                prefix_local := '';
+                for w := 0 to High(cut_local) do
+                begin
+                    prefix_local := prefix_local + cut_local[w];
+                    need(prefix_local);
+                    if w > 0 then need(cut_local[w]);
+                end;
+                if Length(cut_local) > 1 then
+                    need(Copy(subjects[k], Length(cut_local[0]) + 1, MaxInt));
+            end;
+            extra_scores := nil;
+            try
+                extra_count := m_char_lm.score_texts(trace_context, extra, Length(extra), 128,
+                    extra_scores);
+            except
+                extra_count := 0;
+            end;
+            if extra_count <> Length(extra) then extra_scores := nil;
+            line := 'PHRASE' + #9 + key + #9 + IntToStr(Ord(free_local)) + #9 +
+                string.Join('|', shown) + #9 + FormatFloat('0.###', gain, fs) + #9 +
+                FormatFloat('0.###', corrected_gap, fs) + #9 + corrected;
+            for k := 0 to High(subjects) do
+            begin
+                cut_local := phrase_cut(subjects[k]);
+                prefix_local := '';
+                prefix_scores := '';
+                word_scores := '';
+                item := '';
+                for w := 0 to High(cut_local) do
+                begin
+                    prefix_local := prefix_local + cut_local[w];
+                    if w > 0 then
+                    begin
+                        prefix_scores := prefix_scores + ',';
+                        item := item + ',';
+                    end;
+                    prefix_scores := prefix_scores + value(prefix_local);
+                    item := item + IntToStr(Length(cut_local[w]));
+                    if w > 0 then
+                    begin
+                        if word_scores <> '' then word_scores := word_scores + ',';
+                        word_scores := word_scores + value(cut_local[w]);
+                    end;
+                end;
+                rank_local := -1;
+                if scored > 0 then
+                    for w := 0 to High(order) do
+                        if drafts[order[w]] = subjects[k] then rank_local := w;
+                shown_local := index_in(subjects[k], shown);
+                line := line + #9 + subjects[k] + ' ' + item + ' ' + value(subjects[k] + c_clause_end) +
+                    ' ' + prefix_scores + ' ';
+                if word_scores = '' then line := line + '- ' else line := line + word_scores + ' ';
+                if Length(cut_local) > 1 then
+                    line := line + value(Copy(subjects[k], Length(cut_local[0]) + 1, MaxInt))
+                else
+                    line := line + '-';
+                line := line + ' ' + IntToStr(rank_local) + ' ' + IntToStr(shown_local);
+                if (rank_local >= 0) and (order[rank_local] < Length(deficits)) then
+                    line := line + ' ' + FormatFloat('0.###', deficits[order[rank_local]], fs) + ' ' +
+                        IntToStr(Ord(vouched[order[rank_local]])) + ' ' +
+                        IntToStr(strong_chars[order[rank_local]])
+                else
+                    line := line + ' - - -';
+            end;
+            nc_char_lm_short_trace(line);
+        finally
+            positions.Free;
+        end;
+    end;
+
 begin
     Result := False;
     m_short_phrase_debug := '';
+    hidden := False;
+    m_short_phrase_hidden_base := False;
     units := Length(syllables);
     if nc_long_ablated(la_short_phrase) then Exit;
     // An input of this length that is a dictionary or user entry keeps the
@@ -143447,10 +143891,12 @@ begin
         if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=entry]';
         Exit;
     end;
+    unit_held := False;
     if (key = m_short_phrase_key) and (Length(m_short_phrase_texts) > 0) then
     begin
         shown := m_short_phrase_texts;
         shown_paths := m_short_phrase_paths;
+        hidden := m_short_phrase_hidden;
     end
     else
     begin
@@ -143634,6 +144080,16 @@ begin
             end;
             if (scored = Length(ended)) and (Length(scores) = Length(ended)) then
             begin
+                for index := 0 to High(drafts) do
+                begin
+                    if ended[index] = drafts[index] + c_clause_end then
+                    begin
+                        raw_clause_texts := raw_clause_texts + [drafts[index]];
+                        raw_clause_values := raw_clause_values + [scores[index]];
+                    end;
+                    raw_plain_texts := raw_plain_texts + [drafts[index]];
+                    raw_plain_values := raw_plain_values + [scores[Length(drafts) + index]];
+                end;
                 plain_scores := Copy(scores, Length(drafts), Length(drafts));
                 SetLength(scores, Length(drafts));
                 scored := Length(drafts);
@@ -143700,6 +144156,43 @@ begin
                     vouched[0] and not vouched[order[0]] and
                     (plain_scores[0] >= plain_scores[order[0]]) then
                     put_first(0);
+                // A clause that ends in a particle unit (了吗, 吧) reads the
+                // syllables before it as the dictionary's word of their key
+                // where the choice leads that reading by little: "xiahaolema"
+                // gave 吓好了吗 (吓, the fourth character of xia, before the
+                // entry 好了吗) 1.17 nats above 下好了吗 after the comma, where
+                // "xiahaole" gives 下好了. Clause ends of three to five
+                // characters that end in a particle (held-out fiction, general
+                // text, the clause sets and chat; work/xiahaolema_20261222),
+                // without a context: a lead of 1.5, 2 and 3 gave +6 / -0, +7 / -0
+                // and +10 / -4 on the tuning part (1,960 cases) and +7 / -2,
+                // +7 / -3 and +7 / -3 on the judging part (1,598); with a
+                // context -1, -2 and -4 on the tuning part, so there it never
+                // holds (nc_particle_unit_lead). Reading the syllables before
+                // the unit as a word of their key in every draft cost the cases
+                // with a context (你忘了吗 to 溺亡了吗: -12 / -4), and so did
+                // reading them as typed alone and adding the unit.
+                if not nc_long_ablated(la_short_phrase_particle_unit) then
+                begin
+                    if context_free then unit_lead := nc_particle_unit_lead(False)
+                    else unit_lead := nc_particle_unit_lead(True);
+                    saved_reading := reading;
+                    for index := 0 to High(order) do
+                    begin
+                        use_reading(draft_readings[order[index]]);
+                        if reads_content_word(drafts[order[index]]) then
+                        begin
+                            if (index > 0) and (unit_lead >= 0) and
+                                (scores[order[0]] - scores[order[index]] <= unit_lead) then
+                            begin
+                                put_first(order[index]);
+                                unit_held := True;
+                            end;
+                            Break;
+                        end;
+                    end;
+                    use_reading(saved_reading);
+                end;
             end
             else
                 scored := 0;
@@ -143725,6 +144218,15 @@ begin
         misread := (rc = 1) and (Length(corrected) = units) and (corrected <> draft) and
             m_dictionary.text_misreads_typed_syllables(corrected, readings[chosen_reading], nil);
         if misread then rc := 0;
+        // So does one that reads the syllables before a particle unit otherwise
+        // where the draft holds the place by its word (unit_held).
+        if unit_held and (rc = 1) and (Length(corrected) = units) and (corrected <> draft) then
+        begin
+            saved_reading := reading;
+            use_reading(chosen_reading);
+            if not reads_content_word(corrected) then rc := 0;
+            use_reading(saved_reading);
+        end;
         // And one that writes a name of the LM's training novels where the
         // draft writes none: the correction is the shared LM's model read
         // with the syllables, and both learned the names of the novels
@@ -143760,6 +144262,11 @@ begin
                 if m_char_lm.score_texts(lm_context, [as_clause(corrected, chosen_reading)], 1, 128,
                     corrected_scores) = 1 then
                 begin
+                    if as_clause(corrected, chosen_reading) = corrected + c_clause_end then
+                    begin
+                        raw_clause_texts := raw_clause_texts + [corrected];
+                        raw_clause_values := raw_clause_values + [corrected_scores[0]];
+                    end;
                     if context_free then
                         corrected_scores[0] := corrected_scores[0] +
                             c_strong_word_bonus * strong_count(order[0], corrected);
@@ -143835,6 +144342,35 @@ begin
                     not implausible(order[index]) and not comma_lifted(order[index]) then
                     show(drafts[order[index]], reading_pinyin(draft_readings[order[index]]));
         if Length(shown) = 0 then Exit;
+        // Without grounds for the first phrase the stage shows none: the page
+        // keeps what the dictionary gives (2026-12-23; the gate above). A
+        // phrase behind it stays only where the gate, reading it as it reads
+        // the first, scores it as high: on the held-out clauses the tree fit
+        // on first phrases left out four in ten of the further phrases that
+        // were not the clause for one in twenty of those that were.
+        if m_short_phrase_gate and not nc_long_ablated(la_short_phrase_gate) then
+        begin
+            gate_score := phrase_gate_score(shown[0]);
+            if m_config.debug_mode then
+                m_short_phrase_debug := m_short_phrase_debug + Format('[sphrase gate=%.2f]', [gate_score]);
+            hidden := gate_score < nc_short_phrase_gate_threshold;
+            other := 1;
+            if not hidden then
+            for index := 1 to High(shown) do
+            begin
+                gate_score := phrase_gate_score(shown[index]);
+                if m_config.debug_mode then
+                    m_short_phrase_debug := m_short_phrase_debug + Format('[sphrase gate%d=%.2f]', [index, gate_score]);
+                if gate_score >= nc_short_phrase_gate_threshold then
+                begin
+                    shown[other] := shown[index];
+                    shown_paths[other] := shown_paths[index];
+                    Inc(other);
+                end;
+            end;
+            SetLength(shown, other);
+            SetLength(shown_paths, other);
+        end;
         if yielding_completion and not phrase_ends_above_completion(shown[0]) then
         begin
             m_short_phrase_refused_key := key;
@@ -143925,7 +144461,14 @@ begin
         m_short_phrase_key := key;
         m_short_phrase_texts := shown;
         m_short_phrase_paths := shown_paths;
+        m_short_phrase_hidden := hidden;
+        trace_phrases;
     end;
+    // A word the keys spell (a tail entry, a rare entry) is Tab's start
+    // before a phrase the gate refused.
+    m_short_phrase_hidden_base := hidden and (Length(tail_entries) = 0) and
+        (Length(rare_entries) = 0);
+    if hidden then Exit;
     if (Length(tail_entries) > 0) and tail_entry_wins(shown[0]) then
     begin
         if m_config.debug_mode then
@@ -158982,8 +159525,36 @@ begin
     reset;
 end;
 
+function TncEngine.symbol_menu_active: Boolean;
+var phrase: TncCustomPhrase;
+begin
+    Result := (m_quick_input.kind = qik_symbols) and not m_has_pending_commit and
+        (nc_quick_input_command(m_composition_display_text) = '') and
+        not match_custom_phrase(phrase);
+end;
+
+function TncEngine.process_panel_symbol(const text: string): Boolean;
+begin
+    m_symbol_panel_requested := False;
+    if (text = '') or m_has_pending_commit then Exit(False);
+    begin_dictionary_reads;
+    try
+        if (m_composition_text = '') or symbol_menu_active then
+        begin
+            commit_custom_phrase(text);
+            Exit(True);
+        end;
+        // The context menu can open during ordinary composition. Apply the
+        // selected candidate just like punctuation, but keep the literal symbol.
+        Result := process_key_unbatched(VK_PACKET, Default(TncKeyState), text);
+    finally
+        end_dictionary_reads;
+    end;
+end;
+
 function TncEngine.process_key(const key_code: Word; const key_state: TncKeyState): Boolean;
 begin
+    m_symbol_panel_requested := False;
     begin_dictionary_reads;
     try
         Result := process_key_unbatched(key_code, key_state);
@@ -158992,7 +159563,8 @@ begin
     end;
 end;
 
-function TncEngine.process_key_unbatched(const key_code: Word; const key_state: TncKeyState): Boolean;
+function TncEngine.process_key_unbatched(const key_code: Word; const key_state: TncKeyState;
+    const panel_symbol: string): Boolean;
 var
     last_character: Boolean;
     key_char: Char;
@@ -160557,6 +161129,14 @@ begin
         Exit(True);
     end;
 
+    if symbol_menu_active and nc_one_key_completion_matches(
+        m_config.one_key_completion_key, key_code, key_state) then
+    begin
+        reset(True);
+        m_symbol_panel_requested := True;
+        Exit(True);
+    end;
+
     if (m_one_key_completion.text <> '') and
         nc_one_key_completion_word_matches(m_config.one_key_completion_key,
         key_code, key_state) then
@@ -160611,12 +161191,15 @@ begin
         end;
     end;
 
-    if get_punctuation_char(key_code, key_state, punct_char) then
+    punct_char := #0;
+    if (panel_symbol <> '') or get_punctuation_char(key_code, key_state, punct_char) then
     begin
         if (key_code <> VK_OEM_7) or (m_composition_text = '') or
             m_quick_input.explicit_mode or m_quick_input.exclusive or m_wubi_page then
         begin
-            if (key_code = VK_ADD) or (key_code = VK_SUBTRACT) or
+            if panel_symbol <> '' then
+                punct_text := panel_symbol
+            else if (key_code = VK_ADD) or (key_code = VK_SUBTRACT) or
                 (key_code = VK_MULTIPLY) then
             begin
                 punct_text := punct_char;
@@ -192135,6 +192718,14 @@ begin
     end;
     if m_one_key_completion.source = okcs_custom_phrase then
         clear_one_key_completion;
+    // An action, not a predicted string: never commit or learn the label.
+    if symbol_menu_active then
+    begin
+        Result := Default(TncOneKeyCompletion);
+        Result.source := okcs_symbol_panel;
+        Result.text := nc_symbol_panel_title(m_config.dictionary_variant = dv_traditional);
+        Exit;
+    end;
     if m_quick_input.kind = qik_address then
     begin
         if try_refresh_address_completion then Exit(m_one_key_completion);
@@ -192644,7 +193235,7 @@ begin
     if (not replaces_memory_hint(trimmed_base_text + suffix_text)) or
         (not dictionary_hint_gives_way(trimmed_base_text + suffix_text,
         Length(trimmed_base_text), completion_result.confidence,
-        request.context_text)) then
+        request.context_text, request.pieced_base)) then
         Exit;
 
     m_one_key_completion := Default(TncOneKeyCompletion);
@@ -192666,6 +193257,7 @@ begin
         completion_result.confidence * 1000.0);
     m_one_key_completion.prefix_anchored := True;
     m_one_key_completion.source := okcs_long_neural;
+    m_one_key_completion.pieced := request.pieced_base;
     m_one_key_completion_query_prefix := request.query_prefix;
     m_one_key_completion_score := m_one_key_completion.weight;
     m_has_long_neural_completion_request := False;
@@ -192701,7 +193293,7 @@ end;
 // enough to take a shown word's place.
 function TncEngine.dictionary_hint_gives_way(const text: string;
     const typed_chars: Integer; const confidence: Double;
-    const context_text: string): Boolean;
+    const context_text: string; const pieced: Boolean): Boolean;
 var
     least: Double;
 begin
@@ -192711,6 +193303,11 @@ begin
     if (not nc_long_ablated(la_tab_hidden_hint)) and
         completion_repeats_first_candidate(m_one_key_completion) then
         Exit(True);
+    // An answer that goes on from a phrase the short-phrase gate kept off the
+    // page leaves the dictionary's word where it is (the user, 2026-12-23:
+    // "如果有真正的词，不能被自造词挤掉").
+    if pieced and not nc_long_ablated(la_tab_pieced_base) then
+        Exit(False);
     if Length(context_text) >= c_char_lm_judging_context then
         least := nc_char_lm_dictionary_yield_probability
     else
@@ -192990,7 +193587,7 @@ begin
     if (not replaces_memory_hint(base + suffix_text)) or
         ((not m_tab_carry_pending) and
         (not dictionary_hint_gives_way(base + suffix_text, Length(base),
-        completion_result.confidence, request.context_text))) then
+        completion_result.confidence, request.context_text, request.pieced_base))) then
         Exit;
     m_tab_carry_pending := False;
     m_one_key_completion := Default(TncOneKeyCompletion);
@@ -193009,6 +193606,7 @@ begin
         m_one_key_completion.source := okcs_syllable_completion
     else
         m_one_key_completion.source := okcs_long_neural;
+    m_one_key_completion.pieced := request.pieced_base;
     m_one_key_completion_query_prefix := request.query_prefix;
     m_one_key_completion_score := m_one_key_completion.weight;
     m_has_long_neural_completion_request := False;
@@ -193051,7 +193649,7 @@ var
         Result := (not lexical) or nc_long_ablated(la_tab_carry_yield) or
             (m_tab_carry.source = okcs_typed_memory) or
             dictionary_hint_gives_way(m_tab_carry.text, typed_chars,
-            m_tab_carry.weight / 1000.0, tab_left_text);
+            m_tab_carry.weight / 1000.0, tab_left_text, m_tab_carry.pieced);
     end;
 
 begin
@@ -193105,6 +193703,16 @@ begin
             base.text := m_long_neural_completion_request.top1_text;
             base.path := m_long_neural_completion_request.top1_path;
             base.anchor_path := m_long_neural_completion_request.top1_anchor_path;
+        end
+        else if short_phrase_hidden_first(base.text, base.path) and
+            (get_candidate_text_unit_count(base.text) = count) then
+        begin
+            base.pieced := True;
+            if get_tab_start_text(base.text) <> base.text then
+            begin
+                base.text := m_short_phrase_tab_text;
+                base.path := m_short_phrase_tab_path;
+            end;
         end
         else
             for idx := 0 to High(m_visible_candidates_cache) do
@@ -193256,6 +193864,7 @@ begin
                 m_long_neural_completion_request.partial_base_text := before.text;
                 m_long_neural_completion_request.partial_base_path := before.path;
                 m_long_neural_completion_request.partial_base_anchor_path := before.anchor_path;
+                m_long_neural_completion_request.partial_base_pieced := before.pieced;
                 m_long_neural_completion_request.partial_chars := request.partial_chars;
                 m_long_neural_completion_request.partial_syllables := request.partial_syllables;
             end;
@@ -193279,6 +193888,7 @@ begin
             m_long_neural_completion_request.top1_text := whole.text;
             m_long_neural_completion_request.top1_path := whole.path;
             m_long_neural_completion_request.top1_anchor_path := whole.anchor_path;
+            m_long_neural_completion_request.pieced_base := whole.pieced;
             m_long_neural_completion_request.sure_next_only := True;
         end;
         Exit;
@@ -193362,6 +193972,7 @@ begin
     request.partial_base_text := base.text;
     request.partial_base_path := base.path;
     request.partial_base_anchor_path := base.anchor_path;
+    request.partial_base_pieced := base.pieced;
     request.partial_letters := letters;
     if not m_dictionary.lookup_syllable_prefix_chars(letters, c_char_lm_partial_max_chars,
         request.partial_chars, request.partial_syllables) then
@@ -193492,9 +194103,10 @@ begin
     if (not replaces_memory_hint(request.partial_base_text + suffix_text)) or
         (not dictionary_hint_gives_way(request.partial_base_text + suffix_text,
         Length(request.partial_base_text), completion_result.confidence,
-        request.context_text)) then
+        request.context_text, request.partial_base_pieced)) then
         Exit;
     m_one_key_completion := Default(TncOneKeyCompletion);
+    m_one_key_completion.pieced := request.partial_base_pieced;
     m_one_key_completion.anchor_text := request.partial_base_text;
     m_one_key_completion.suffix_text := suffix_text;
     m_one_key_completion.anchor_path := request.partial_base_anchor_path;
@@ -193708,7 +194320,16 @@ begin
             visible_candidates := get_candidates;
         end;
         visible_index := m_selected_index;
-        if (visible_index >= 0) and (visible_index < Length(visible_candidates)) then
+        // An entry of the menu of u (ufh, uxh) is a command, not text: the
+        // document shows the keys typed, not the selected entry (the user,
+        // 2026-12-23: u alone showed ufh in Excel and Effie), as a mark
+        // after it commits them.
+        if (visible_index >= 0) and (visible_index < Length(visible_candidates)) and
+            (visible_candidates[visible_index].source = cs_quick_input) and
+            (m_quick_input.kind = qik_symbols) and
+            (nc_quick_input_command(m_composition_display_text) = '') then
+            display_text := m_composition_display_text
+        else if (visible_index >= 0) and (visible_index < Length(visible_candidates)) then
         begin
             display_text := visible_candidates[visible_index].text;
         end
@@ -194200,6 +194821,9 @@ begin
         Result := True;
         Exit;
     end;
+
+    if symbol_menu_active and nc_one_key_completion_matches(
+        m_config.one_key_completion_key, key_code, key_state) then Exit(True);
 
     if (m_one_key_completion.text <> '') and
         (nc_one_key_completion_matches(m_config.one_key_completion_key,

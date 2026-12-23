@@ -1,1 +1,6 @@
 YANQUAN_MARK_PNG RCDATA "..\\cassotis_ime_yanquan_mark.png"
+NC_SKIN_TEA_SPRIG RCDATA "..\\src\\ui\\skins\\tea-sprig.png"
+NC_SKIN_PEACH_BLOSSOM RCDATA "..\\src\\ui\\skins\\peach-blossom.png"
+NC_SKIN_MOON_RIDGE RCDATA "..\\src\\ui\\skins\\moon-ridge.png"
+NC_SKIN_BLUE_SAIL RCDATA "..\\src\\ui\\skins\\blue-sail.png"
+NC_SKIN_GILT_FANS RCDATA "..\\src\\ui\\skins\\gilt-fans.png"

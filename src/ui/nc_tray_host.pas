@@ -60,6 +60,8 @@ type
     private
         m_tray_icon: TTrayIcon;
         m_menu: TncTrayPopupMenu;
+        m_last_app_window: HWND;
+        m_symbol_target: HWND;
         m_item_input_mode: TMenuItem;
         m_item_dictionary_variant: TMenuItem;
         m_item_full_width: TMenuItem;
@@ -192,6 +194,8 @@ type
         procedure on_dictionary_variant_click(Sender: TObject);
         procedure on_full_width_click(Sender: TObject);
         procedure on_punct_click(Sender: TObject);
+        procedure remember_app_window;
+        procedure on_symbols_click(Sender: TObject);
         procedure on_open_config_click(Sender: TObject);
         procedure on_reload_click(Sender: TObject);
         procedure on_website_click(Sender: TObject);
@@ -1165,7 +1169,7 @@ end;
 
 procedure TncTrayHost.configure_menu;
 var
-    separator: TMenuItem;
+    separator, symbols: TMenuItem;
 begin
     m_menu := TncTrayPopupMenu.Create(Self);
     m_menu.PopupOwner := Handle;
@@ -1200,6 +1204,11 @@ begin
     separator.Caption := '-';
     separator.Enabled := False;
     m_menu.Items.Add(separator);
+
+    symbols := TMenuItem.Create(m_menu);
+    symbols.Caption := '符号大全';
+    symbols.OnClick := on_symbols_click;
+    m_menu.Items.Add(symbols);
 
     m_item_open_config := TMenuItem.Create(m_menu);
     m_item_open_config.Caption := '设置...';
@@ -3049,8 +3058,39 @@ begin
     m_menu.PopupOverApplication(cursor.X, cursor.Y);
 end;
 
+procedure TncTrayHost.remember_app_window;
+var
+    window: HWND;
+    name: array[0..127] of Char;
+    pid: DWORD;
+begin
+    window := GetForegroundWindow;
+    if (window = 0) or (GetWindowThreadProcessId(window, @pid) = 0) or
+        (pid = GetCurrentProcessId) or (GetClassName(window, name, Length(name)) = 0) then Exit;
+    // Opening the notification overflow may have activated the taskbar.
+    if SameText(name, 'Shell_TrayWnd') or SameText(name, 'Shell_SecondaryTrayWnd') or
+        SameText(name, 'NotifyIconOverflowWindow') or
+        SameText(name, 'TopLevelWindowForOverflowXamlIsland') then Exit;
+    m_last_app_window := window;
+end;
+
+procedure TncTrayHost.on_symbols_click(Sender: TObject);
+var
+    host_window: HWND;
+    msg: Cardinal;
+begin
+    if not IsWindowVisible(m_symbol_target) or IsIconic(m_symbol_target) then Exit;
+    host_window := FindWindow(c_nc_engine_host_window_class, nil);
+    msg := get_nc_show_symbols_message;
+    if (host_window = 0) or (msg = 0) then Exit;
+    if GetForegroundWindow = Handle then SetForegroundWindow(m_symbol_target);
+    PostMessage(host_window, msg, WPARAM(m_symbol_target), 0);
+end;
+
 procedure TncTrayHost.on_menu_popup(Sender: TObject);
 begin
+    remember_app_window;
+    m_symbol_target := m_last_app_window;
     hide_status_hint;
 end;
 
@@ -3077,6 +3117,7 @@ begin
     // The native menu has its own message loop. No synchronous host calls,
     // configuration reloads or window/notification-icon changes while tracking.
     if menu_active then Exit;
+    remember_app_window;
     now_tick := GetTickCount64;
 
     if (m_last_tray_theme_check_tick = 0) or

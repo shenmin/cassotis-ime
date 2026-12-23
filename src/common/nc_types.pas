@@ -19,7 +19,7 @@ const
     c_max_candidate_page_size = 9;
     c_default_candidate_color_scheme = 0;
     c_min_candidate_color_scheme = 0;
-    c_max_candidate_color_scheme = 5;
+    c_max_candidate_color_scheme = 10;
     // Catalogue coverage is selectable by exact input, not predictive evidence.
     c_completion_layer_exact_only_specialist = 4;
 
@@ -93,7 +93,10 @@ type
         okcs_typed_memory,
         // A syllable still being typed: the character the language model
         // takes its letters for, and what follows it. Appended last.
-        okcs_syllable_completion
+        okcs_syllable_completion,
+        // The Tab area of u mode opening the symbol picker (an action, no text).
+        // Appended last; name it in tests/nc_tab_typing_runner.dpr as well.
+        okcs_symbol_panel
     );
 
     TncOneKeyCompletion = record
@@ -116,6 +119,9 @@ type
         suffix_text: string;
         anchor_path: string;
         source: TncOneKeyCompletionSource;
+        // A Tab answer that goes on from a phrase the short-phrase gate kept
+        // off the page: it gives way to a word of the dictionary's.
+        pieced: Boolean;
     end;
 
     TncOneKeyCompletionList = array of TncOneKeyCompletion;

@@ -650,7 +650,7 @@ resourcestring
     SCheckCandidateAtInputStart = '对齐输入的起点，打字时不随光标左右移动';
     SCandidateAtInputStartHint = '候选窗口的左边对齐正在输入的文字的开头，一次输入中位置不变；关闭后候选窗口跟随光标。';
     SCandidatePageSizeItem = '%d 项';
-    SLabelCandidateColorScheme = '配色';
+    SLabelCandidateColorScheme = '主题';
     SLabelCandidatePreview = '预览';
     SLabelShortcutAction = '功能';
     SLabelShortcutModifier = '修饰键';
@@ -3144,6 +3144,8 @@ begin
     top := next_row_top(top);
     create_label(Self, candidate_group, SLabelCandidateColorScheme, top);
     m_combo_candidate_color_scheme := create_combo(Self, candidate_group, top, 260);
+    m_combo_candidate_color_scheme.Name := 'CandidateColorScheme';
+    m_combo_candidate_color_scheme.DropDownCount := nc_candidate_color_theme_count;
     populate_candidate_color_scheme_combo;
     m_combo_candidate_color_scheme.OnChange := on_candidate_appearance_change;
 
@@ -5330,7 +5332,12 @@ begin
         for color_scheme := c_min_candidate_color_scheme to c_max_candidate_color_scheme do
         begin
             theme := nc_candidate_color_theme(color_scheme);
-            m_combo_candidate_color_scheme.Items.Add(theme.name);
+            if theme.skin_resource = '' then
+                m_combo_candidate_color_scheme.Items.AddObject('纯色 · ' + theme.name,
+                    TObject(NativeInt(color_scheme)))
+            else
+                m_combo_candidate_color_scheme.Items.AddObject('皮肤 · ' + theme.name,
+                    TObject(NativeInt(color_scheme)));
         end;
     finally
         m_combo_candidate_color_scheme.Items.EndUpdate;
@@ -5576,6 +5583,7 @@ begin
 
     completion := Default(TncOneKeyCompletion);
     completion.text := c_preview_completion_text;
+    completion.source := okcs_base_exact;
     completion.full_pinyin := 'luoxiayuguwuqifei';
 
     vertical := (m_combo_candidate_layout <> nil) and (m_combo_candidate_layout.ItemIndex = 2);

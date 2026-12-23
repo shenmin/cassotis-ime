@@ -127,7 +127,7 @@
 | `shuangpin_full_pinyin` | 双拼显示全拼音节 | `true` / `false` | `false` | 仅在双拼模式下展开候选窗拼音行，音节间以空格分隔，手动输入的隔音符保留。 |
 | `candidate_vertical` | 竖排候选 | `true` / `false` | `false` | 每个候选占一行，只显示当前页；上下箭头逐项移动，翻页键翻页。开启后不再翻页展开多行（`candidate_expand_on_paging` 视为 `false`）。设置界面中与下一项合为“排列”：横排、横排且翻页时展开多行、竖排。 |
 | `candidate_expand_on_paging` | 翻页时展开多行候选 | `true` / `false` | `false` | 按上下箭头或向后翻页即可展开，最多同时显示三页；上下箭头和翻页键切换行并保留选中编号，目标行不足时选中最后一项，输入拼音时左右箭头按音节移动光标，`Shift+左右箭头` 逐项选词。第一页按上箭头也会展开，但不循环到末页。仅当前行显示数字，其他行保留数字占位，切换行时字词位置不变。数字选词只作用于当前行，Tab 区保持不变。 |
-| `candidate_color_scheme` | 候选窗配色 | `clear-white` / `moon-white` / `celadon` / `clear-blue` / `pine-ink` / `indigo-night` | `clear-white` | 对应六套内置浅色及深色主题。 |
+| `candidate_color_scheme` | 候选窗主题 | `clear-white` / `moon-white` / `celadon` / `clear-blue` / `pine-ink` / `indigo-night` / `tea-sprig` / `peach-blossom` / `moon-ridge` / `blue-sail` / `gilt-fans` | `clear-white` | 前六个为纯色主题（清白、月白、青瓷、晴蓝、松墨、靛夜），后五个为插画皮肤（新茗、花信、月岭、晴帆、鎏金）。皮肤的插画画在拼音行右侧拼音用不到的地方，拼音变长时让出位置、被截处渐隐，不遮挡拼音、候选和 Tab 区，窗口大小与纯色主题相同；插画编译在程序资源中，不读取外部图片文件。对应“设置 > 外观”中的“主题”，可实时预览。旧版本保存的数字 0 至 5 仍对应原来的六种纯色。 |
 | `candidate_reading_hint` | 生僻字后显示拼音 | `true` / `false` | `true` | 用五笔编码打出的生僻字、只靠模糊音匹配到的单字，在候选后面以浅色显示拼音（多音字以“/”分隔）。对应“设置 > 常规 > 输入”中的“生僻字后显示拼音”。 |
 | `input_mode_hint` | 光标旁的中英文提示 | `true` / `false` | `true` | 切换中英文或从其他输入法切换到言泉时，在光标上方短暂显示当前状态；进入输入框时只在英文状态提醒。密码框中或取不到光标位置时不显示。 |
 | `candidate_at_input_start` | 候选窗口对齐输入的起点 | `true` / `false` | `true` | 候选窗口的左边对齐正在输入的文字的开头，一次输入中位置不变；设为 `false` 时候选窗口跟随光标。 |

@@ -28,6 +28,9 @@ uses
     nc_pinyin_input_diagnostics,
     nc_color_text;
 
+const
+    c_nc_symbol_panel_slot = -2; // -1 is the unnumbered English candidate.
+
 type
     TncCandidateRemoveEvent = procedure(const candidate_index: Integer) of object;
     TncCandidateMenuEvent = procedure of object;
@@ -66,6 +69,8 @@ type
         m_brand_font: TFont;
         m_brand_icon: TIcon;
         m_brand_bitmap: TGPBitmap;
+        m_skin_bitmap: TGPBitmap;
+        m_skin_height: Integer;
         m_brand_text: string;
         m_page_label: TLabel;
         m_preedit_label: TLabel;
@@ -97,6 +102,7 @@ type
         m_list_item_height: Integer;
         m_list_rect: TRect;
         m_one_key_completion_rect: TRect;
+        m_symbol_link: TRect;
         m_one_key_completion_text: string;
         m_one_key_completion_source: TncOneKeyCompletionSource;
         m_one_key_completion_key: TncOneKeyCompletionKey;
@@ -107,6 +113,7 @@ type
         m_debug_context_source: TncLeftContextSource;
         m_debug_context_reported: Boolean;
         m_preedit_rect: TRect;
+        m_preedit_extent: Integer;
         m_page_rect: TRect;
         m_list_padding: Integer;
         m_show_page_text: Boolean;
@@ -125,9 +132,8 @@ type
         procedure configure_form;
         procedure configure_page_label;
         procedure configure_preedit_label;
-        function create_brand_bitmap_from_resource(
-            const target_size: Integer): TGPBitmap;
         procedure rebuild_brand_bitmap;
+        procedure paint_preedit_skin;
         procedure apply_current_dpi;
         procedure apply_dpi(const dpi: Integer);
         function get_target_dpi(const anchor: TPoint): Integer;
@@ -153,7 +159,7 @@ type
         procedure recompute_remove_button_rects;
         procedure draw_remove_button(const bounds: TRect; const selected: Boolean);
         procedure draw_debug_context(const bounds: TRect);
-        procedure send_prepared_selection_key;
+        procedure send_prepared_selection_key(const key_code: Word = VK_SPACE);
         function format_page_text(const page_index: Integer; const page_count: Integer): string;
         procedure update_size;
     protected
@@ -209,6 +215,9 @@ type
             write m_on_context_menu;
     end;
 
+function nc_candidate_target_dpi(const anchor: TPoint; const wnd: HWND): Integer;
+function scaled_candidate_bitmap(const resource_name: string;
+    const target_height: Integer): TGPBitmap;
 function nc_calculate_candidate_top(const anchor_y: Integer;
     const candidate_height: Integer; const gap: Integer;
     const clearance: Integer; const work_area: TRect;
@@ -476,16 +485,19 @@ begin
     g_vcl_initialized := True;
 end;
 
-function TncCandidateWindow.create_brand_bitmap_from_resource(
-    const target_size: Integer): TGPBitmap;
+function scaled_candidate_bitmap(const resource_name: string;
+    const target_height: Integer): TGPBitmap;
 var
     resource_stream: TResourceStream;
     resource_adapter: IStream;
     source_bitmap: TGPBitmap;
     graphics: TGPGraphics;
+    attributes: TGPImageAttributes;
+    target_width: Integer;
+    drawn: Boolean;
 begin
     Result := nil;
-    if target_size < 1 then
+    if target_height < 1 then
     begin
         Exit;
     end;
@@ -494,12 +506,12 @@ begin
     resource_adapter := nil;
     source_bitmap := nil;
     try
-        resource_stream := TResourceStream.Create(HInstance,
-            c_candidate_brand_resource_name, RT_RCDATA);
+        resource_stream := TResourceStream.Create(HInstance, resource_name, RT_RCDATA);
         resource_adapter := TStreamAdapter.Create(resource_stream,
             soReference) as IStream;
         source_bitmap := TGPBitmap.Create(resource_adapter);
-        Result := TGPBitmap.Create(target_size, target_size,
+        target_width := MulDiv(source_bitmap.GetWidth, target_height, source_bitmap.GetHeight);
+        Result := TGPBitmap.Create(target_width, target_height,
             PixelFormat32bppPARGB);
         graphics := TGPGraphics.Create(Result);
         try
@@ -508,11 +520,21 @@ begin
             graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
             graphics.SetPixelOffsetMode(PixelOffsetModeHighQuality);
             graphics.SetSmoothingMode(SmoothingModeHighQuality);
-            graphics.DrawImage(source_bitmap, 0, 0, target_size,
-                target_size);
+            // Bicubic sampling outside an opaque image otherwise leaves a pale seam.
+            attributes := TGPImageAttributes.Create;
+            try
+                attributes.SetWrapMode(WrapModeTileFlipXY);
+                drawn := graphics.DrawImage(source_bitmap,
+                    MakeRect(0, 0, target_width, target_height), 0, 0,
+                    Integer(source_bitmap.GetWidth), Integer(source_bitmap.GetHeight),
+                    UnitPixel, attributes) = Ok;
+            finally
+                attributes.Free;
+            end;
         finally
             graphics.Free;
         end;
+        if not drawn then FreeAndNil(Result);
     except
         if Result <> nil then
         begin
@@ -532,7 +554,56 @@ begin
         m_brand_bitmap.Free;
         m_brand_bitmap := nil;
     end;
-    m_brand_bitmap := create_brand_bitmap_from_resource(m_brand_icon_size);
+    m_brand_bitmap := scaled_candidate_bitmap(c_candidate_brand_resource_name, m_brand_icon_size);
+end;
+
+procedure TncCandidateWindow.paint_preedit_skin;
+var
+    strip_height, strip_width, room, x, y, fade_width: Integer;
+    background: COLORREF;
+    graphics: TGPGraphics;
+    fade: TGPLinearGradientBrush;
+begin
+    if m_color_theme.skin_resource = '' then Exit;
+    strip_height := MulDiv(m_preedit_rect.Height, m_color_theme.skin_height_percent, 100);
+    room := m_preedit_rect.Width - m_preedit_extent;
+    if room <= strip_height then Exit;
+
+    // Width changes with each key. Cache by theme and row height, not window width.
+    if m_skin_height <> strip_height then
+    begin
+        m_skin_height := strip_height;
+        m_skin_bitmap.Free;
+        m_skin_bitmap := scaled_candidate_bitmap(m_color_theme.skin_resource, strip_height);
+    end;
+    if m_skin_bitmap = nil then Exit;
+
+    strip_width := m_skin_bitmap.GetWidth;
+    x := m_preedit_rect.Right - Min(room, strip_width);
+    y := m_preedit_rect.Top;
+    graphics := TGPGraphics.Create(Canvas.Handle);
+    try
+        // Keep the right edge fixed and soften the cut as the pinyin gets longer.
+        graphics.SetClip(MakeRect(x, y, m_preedit_rect.Right - x, strip_height));
+        graphics.DrawImage(m_skin_bitmap, m_preedit_rect.Right - strip_width, y,
+            strip_width, strip_height);
+        if room < strip_width then
+        begin
+            fade_width := Min(room, strip_height * 2);
+            background := ColorToRGB(Color);
+            fade := TGPLinearGradientBrush.Create(MakeRect(x, y, fade_width, strip_height),
+                MakeColor(255, GetRValue(background), GetGValue(background), GetBValue(background)),
+                MakeColor(0, GetRValue(background), GetGValue(background), GetBValue(background)),
+                LinearGradientModeHorizontal);
+            try
+                graphics.FillRectangle(fade, x, y, fade_width, strip_height);
+            finally
+                fade.Free;
+            end;
+        end;
+    finally
+        graphics.Free;
+    end;
 end;
 
 constructor TncCandidateWindow.create;
@@ -669,6 +740,7 @@ begin
         m_brand_icon := nil;
     end;
 
+    m_skin_bitmap.Free;
     if m_brand_bitmap <> nil then
     begin
         m_brand_bitmap.Free;
@@ -969,14 +1041,12 @@ begin
     Canvas.LineTo(bounds.Left + inset, bounds.Bottom - inset);
 end;
 
-procedure TncCandidateWindow.send_prepared_selection_key;
+procedure TncCandidateWindow.send_prepared_selection_key(const key_code: Word);
 var
-    key_code: Word;
     input_events: array[0..1] of TInput;
 begin
     // Compatibility with an already loaded older TSF DLL: the host has
     // selected the item. Space cannot be mistaken for numeric-mode input.
-    key_code := VK_SPACE;
     ZeroMemory(@input_events, SizeOf(input_events));
 
     input_events[0].Itype := INPUT_KEYBOARD;
@@ -1035,6 +1105,14 @@ begin
         Exit;
     end;
 
+    if PtInRect(m_symbol_link, Point(Message.XPos, Message.YPos)) and
+        Assigned(m_on_prepare_candidate) then
+    begin
+        if m_on_prepare_candidate(0, c_nc_symbol_panel_slot, m_generation) = ccr_prepared then
+            send_prepared_selection_key(nc_one_key_completion_key_code(m_one_key_completion_key));
+        Message.Result := 0;
+        Exit;
+    end;
     click_index := hit_test_candidate_index(Point(Message.XPos, Message.YPos));
     if click_index >= 0 then
     begin
@@ -1193,6 +1271,11 @@ begin
     end;
 
     m_vertical := vertical;
+    if m_color_scheme <> effective_color_scheme then
+    begin
+        FreeAndNil(m_skin_bitmap);
+        m_skin_height := 0;
+    end;
     m_color_scheme := effective_color_scheme;
     m_color_theme := effective_color_theme;
     m_border_color := m_color_theme.border_color;
@@ -1251,6 +1334,11 @@ begin
 end;
 
 function TncCandidateWindow.get_target_dpi(const anchor: TPoint): Integer;
+begin
+    Result := nc_candidate_target_dpi(anchor, Handle);
+end;
+
+function nc_candidate_target_dpi(const anchor: TPoint; const wnd: HWND): Integer;
 type
     TGetDpiForMonitor = function(hmonitor: HMONITOR; dpiType: Integer; out dpiX: UINT;
         out dpiY: UINT): HRESULT; stdcall;
@@ -1284,7 +1372,7 @@ begin
 
     if Result <= 0 then
     begin
-        if not try_get_dpi_for_window(Handle, Result) then
+        if not try_get_dpi_for_window(wnd, Result) then
         begin
             Result := 0;
         end;
@@ -1792,6 +1880,7 @@ begin
         meta_text_height := Canvas.TextHeight('Hg');
         text_width := Canvas.TextWidth(m_preedit_label.Caption) + meta_horizontal_padding;
         if m_preedit_caret >= 0 then Inc(text_width, nc_preedit_caret_width(meta_text_height));
+        m_preedit_extent := text_width;
         if text_width > max_width then
         begin
             max_width := text_width;
@@ -1828,6 +1917,7 @@ begin
     m_page_rect := Rect(0, 0, 0, 0);
     m_list_rect := Rect(0, 0, 0, 0);
     m_one_key_completion_rect := Rect(0, 0, 0, 0);
+    m_symbol_link := Rect(0, 0, 0, 0);
 
     if m_show_preedit_text then
     begin
@@ -1846,6 +1936,13 @@ begin
     begin
         m_one_key_completion_rect := Rect(inner_left, current_top,
             inner_left + inner_width, current_top + completion_height);
+        if (m_one_key_completion_source = okcs_symbol_panel) and
+            (m_one_key_completion_text <> '') then
+        begin
+            m_symbol_link := m_one_key_completion_rect;
+            m_symbol_link.Right := Min(m_symbol_link.Right, inner_left + 2 * m_list_padding +
+                completion_key_width + completion_gap + completion_text_width);
+        end;
         current_top := current_top + completion_height;
     end;
 
@@ -1926,6 +2023,7 @@ begin
 
     if m_show_preedit_text and (m_preedit_label.Caption <> '') and (not IsRectEmpty(m_preedit_rect)) then
     begin
+        paint_preedit_skin;
         preedit_rect := m_preedit_rect;
         InflateRect(preedit_rect, -nc_scale_for_dpi(8, m_current_dpi), 0);
         Canvas.Font.Assign(m_preedit_label.Font);

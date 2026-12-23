@@ -8,6 +8,8 @@ uses
 type
     TncCandidateColorTheme = record
         name: string;
+        skin_resource: string;
+        skin_height_percent: Integer;
         background_color: TColor;
         border_color: TColor;
         text_color: TColor;
@@ -81,7 +83,30 @@ begin
 end;
 
 function nc_candidate_color_theme(const value: Integer): TncCandidateColorTheme;
+
+    procedure set_skin(const name, resource_name: string;
+        const background, border, ink, muted, accent, user_ink, selection, outline: TColor);
+    begin
+        Result.name := name;
+        Result.skin_resource := resource_name;
+        Result.background_color := background;
+        Result.border_color := border;
+        Result.text_color := ink;
+        Result.muted_text_color := muted;
+        Result.weight_text_color := blend_theme_colors(background, ink, 70);
+        Result.user_text_color := user_ink;
+        Result.lm_compound_text_color := accent;
+        Result.selected_background_color := selection;
+        Result.selected_border_color := outline;
+        Result.selected_text_color := ink;
+        Result.selected_user_text_color := blend_theme_colors(user_ink, ink, 20);
+        Result.selected_lm_compound_text_color := blend_theme_colors(accent, ink, 20);
+        Result.selected_weight_text_color := blend_theme_colors(selection, ink, 75);
+    end;
+
 begin
+    Result.skin_resource := '';
+    Result.skin_height_percent := 100;
     case nc_normalize_candidate_color_scheme(value) of
         1:
             begin
@@ -168,6 +193,25 @@ begin
                 Result.selected_lm_compound_text_color := TColor(RGB(171, 216, 255));
                 Result.selected_weight_text_color := TColor(RGB(190, 201, 229));
             end;
+        6: set_skin(#$65B0#$8317, 'NC_SKIN_TEA_SPRIG',
+            RGB(245, 251, 245), RGB(182, 211, 186), RGB(23, 55, 43), RGB(56, 107, 77),
+            RGB(0, 112, 94), RGB(73, 103, 22), RGB(211, 238, 211), RGB(75, 152, 101));
+        7: set_skin(#$82B1#$4FE1, 'NC_SKIN_PEACH_BLOSSOM',
+            RGB(253, 246, 233), RGB(225, 198, 176), RGB(64, 39, 34), RGB(142, 77, 54),
+            RGB(169, 58, 46), RGB(78, 105, 47), RGB(250, 219, 202), RGB(202, 105, 80));
+        8: set_skin(#$6708#$5CAD, 'NC_SKIN_MOON_RIDGE',
+            RGB(20, 31, 54), RGB(70, 94, 132), RGB(239, 246, 255), RGB(164, 197, 232),
+            RGB(103, 220, 230), RGB(177, 228, 166), RGB(45, 71, 111), RGB(134, 189, 242));
+        9:
+            begin
+                set_skin(#$6674#$5E06, 'NC_SKIN_BLUE_SAIL',
+                    RGB(232, 243, 254), RGB(160, 196, 230), RGB(19, 48, 88), RGB(51, 98, 161),
+                    RGB(10, 91, 182), RGB(15, 110, 93), RGB(199, 224, 252), RGB(74, 134, 209));
+                Result.skin_height_percent := 75;
+            end;
+        10: set_skin(#$938F#$91D1, 'NC_SKIN_GILT_FANS',
+            RGB(25, 25, 23), RGB(109, 89, 57), RGB(250, 244, 225), RGB(216, 192, 145),
+            RGB(251, 200, 108), RGB(166, 219, 186), RGB(74, 58, 37), RGB(219, 176, 99));
     else
         begin
             Result.name := string(WideChar($6674)) + string(WideChar($767D));

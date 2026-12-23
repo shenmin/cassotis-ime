@@ -156,6 +156,8 @@ function nc_tsf_composition_follow_step(const composition_window, focus_window: 
     const follow_tick, now_tick: UInt64): TncTsfCompositionFollowStep;
 function nc_tsf_composition_follow_counts(const from_key, same_context: Boolean;
     const window, composition_window: HWND): Boolean;
+function nc_tsf_composition_follow_left_open(const step: TncTsfCompositionFollowStep;
+    const left_open, from_key: Boolean; const follow_tick, now_tick: UInt64): TncTsfCompositionFollowStep;
 
 implementation
 
@@ -661,6 +663,24 @@ function nc_tsf_composition_follow_counts(const from_key, same_context: Boolean;
     const window, composition_window: HWND): Boolean;
 begin
     Result := (window <> 0) and (from_key or (not same_context) or (window <> composition_window));
+end;
+
+// A composition whose end in the document it left the document granted later
+// (TF_S_ASYNC: Excel queues the edit session asked for inside its focus
+// change) is still open there: it starts again elsewhere only once it has
+// ended, or the queued end would end the new one. It waits as long as a
+// composition waits for a document; a key typed meanwhile cannot wait.
+function nc_tsf_composition_follow_left_open(const step: TncTsfCompositionFollowStep;
+    const left_open, from_key: Boolean; const follow_tick, now_tick: UInt64): TncTsfCompositionFollowStep;
+begin
+    Result := step;
+    if (not left_open) or (step = tcfs_give_up) then
+        Exit;
+    if from_key or (now_tick < follow_tick) or
+        (now_tick - follow_tick >= c_nc_tsf_composition_follow_wait_ms) then
+        Result := tcfs_give_up
+    else
+        Result := tcfs_wait;
 end;
 
 end.
