@@ -64,7 +64,7 @@ The Chinese name **言泉** (Yanquan, "Spring of Words") echoes Cassotis while d
 - **Offline by design:** Runs entirely on the CPU without network access or a GPU; if the language model is still loading or unavailable, candidate ranking falls back cleanly to dictionary order.
 
 <p align="center">
-  <img src="snapshot_multiplelines.png" alt="Three-row candidate window with the second row active" width="532" height="153">
+  <img src="snapshot_multiplelines.png" alt="Three-row candidate window with the second row active" width="546" height="153">
   <br>
   <em>Three-row candidate view, with selection numbers on the active row.</em>
 </p>
@@ -76,9 +76,15 @@ The Chinese name **言泉** (Yanquan, "Spring of Words") echoes Cassotis while d
 </p>
 
 <p align="center">
-  <img src="snapshot_settings.png" alt="The Keys page of the settings" width="779" height="672">
+  <img src="snapshot_symbols.png" alt="The symbol picker" width="566" height="444">
   <br>
-  <em>The Keys page of the settings: keys for paging, the second and third candidate, a character of the word, and one-key completion.</em>
+  <em>The symbol picker (符号大全) in the 晴帆 skin: categories on the left; the arrow keys move between the categories and the symbols.</em>
+</p>
+
+<p align="center">
+  <img src="snapshot_settings.png" alt="The Keys page of the settings" width="780" height="674">
+  <br>
+  <em>The Keys page of the settings: keys for paging, the second and third candidate, a character of the word, Wubi's automatic commits, and one-key completion.</em>
 </p>
 
 ## Download and Install
@@ -181,6 +187,7 @@ Corpus: 16,300 eligible Chinese sentences from the developer's own novel [**Eleg
 
 | Version | Top1 | Top2 | Mean (ms) | P50 (ms) | P95 (ms) | Max (ms) |
 |---|---:|---:|---:|---:|---:|---:|
+| `v2.13.0` | 13948/16300 (85.57%) | 14854/16300 (91.13%) | 73.64 | 63 | 141 | 407 |
 | `v2.12.0` | 13928/16300 (85.45%) | 14832/16300 (90.99%) | 74.7 | 63 | 141 | 407 |
 | `v2.11.0` | 13879/16300 (85.15%) | 14795/16300 (90.77%) | 81.76 | 78 | 141 | 453 |
 | `v2.10.0` | 13871/16300 (85.10%) | 14790/16300 (90.74%) | 82.31 | 78 | 141 | 453 |
@@ -232,6 +239,8 @@ Corpus: 16,300 eligible Chinese sentences from the developer's own novel [**Eleg
 | `v0.3.1` | 3845/16300 (23.59%) | 4651/16300 (28.53%) | — | — | — | — |
 | `v0.2.0` | 2671/16300 (16.39%) | 2863/16300 (17.56%) | — | — | — | — |
 
+From `v2.13.0`, results use the cases of the fourth reading correction, which types the erhua 儿 as `er` (19 cases; see [BENCHMARK.md](BENCHMARK.md)); `v2.12.0` and earlier versions were measured on the cases before it.
+
 From `v2.3.0`, results use the cases of the second reading correction (see [BENCHMARK.md](BENCHMARK.md)). For `v2.2.0`, regular values were re-measured on the corrected cases with the `v2.2.0` runtime and benchmark dictionary and compare with later releases; italic values are those published with `v2.2.0` and compare with earlier releases. A column with one value is the same in both.
 
 `v1.12.0` uses the new scoring rule that treats `他` and `她` as equivalent at the same character positions. For `v1.11.0`, regular values use this rule, while italic values use the previous strict rule that distinguishes them. `v1.10.0` and earlier releases use the strict rule; releases from `v1.12.0` onward publish only the new-rule results.
@@ -247,6 +256,7 @@ See [BENCHMARK.md](BENCHMARK.md) for the shared corpus source, short-word case c
 
 | Version | Top1 | Top2 | Contested Top1 | Contested Top2 | Mean (ms) | P50 (ms) | P95 (ms) | Max (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `v2.13.0` | 63504/65000 (97.70%) | 64693/65000 (99.53%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) | 4.642 | 2.846 | 10.223 | 31.902 |
 | `v2.12.0` | 63505/65000 (97.70%) | 64694/65000 (99.53%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) | 4.717 | 2.831 | 10.477 | 33.358 |
 | `v2.9.0` - `v2.11.0` | 63500/65000 (97.69%) | 64563/65000 (99.33%) | 10534/11685 (90.15%) | 11313/11685 (96.82%) | 4.793 | 2.506 | 12.263 | 31.885 |
 | `v2.8.0` | 63502/65000 (97.70%) | 64565/65000 (99.33%) | 10546/11685 (90.25%) | 11315/11685 (96.83%) | 4.754 | 2.447 | 12.404 | 30.502 |
@@ -291,6 +301,7 @@ Public results retain five columns: `Completion Hit`, `Avg Keys Saved`, `Stabili
 
 | Version | Completion Hit | Avg Keys Saved | Stability | Keystroke P95 (ms) | Final P95 (ms) |
 | --- | --- | --- | --- | --- | --- |
+| `v2.13.0` | 10630/12831 (82.85%) | 2.658 | 2213/2272 (97.40%) | 1.459 | 18.276 |
 | `v2.12.0` | 10632/12831 (82.86%) | 2.658 | 2213/2272 (97.40%) | 1.549 | 19.257 |
 | `v2.11.0` | 10595/12831 (82.57%) | 2.657 | 2233/2287 (97.64%) | 1.640 | 21.508 |
 | `v2.10.0`<br/>`v2.9.0` | 10561/12831 (82.31%) | 2.642 | 2178/2234 (97.49%) | 1.604 | 18.805 |
@@ -317,6 +328,7 @@ This benchmark leaves the final four complete Pinyin syllables untyped and evalu
 
 | Version | Local Completion Hit | Predictive Prompt Coverage | Total Keys Saved | P95 (ms) |
 | --- | --- | --- | --- | --- |
+| `v2.13.0` | 4005/16300 (24.57%) | 16175/16300 (99.23%) | 9730 | 119.458 |
 | `v2.12.0` | 3982/16300 (24.43%) | 16161/16300 (99.15%) | 9683 | 122.870 |
 | `v2.11.0` | 3970/16300 (24.36%) | 16160/16300 (99.14%) | 9668 | 136.945 |
 | `v2.10.0`<br/>`v2.9.0` | 4012/16300 (24.61%) | 16217/16300 (99.49%) | 9836 | 147.564 |
@@ -341,6 +353,8 @@ This benchmark leaves the final four complete Pinyin syllables untyped and evalu
 | `v1.19.0` | 202/16300 (1.24%) | 3834/16300 (23.52%) | 571 | 92.453 |
 | `v1.18.0` | 143/16300 (0.88%) | 3957/16300 (24.28%) | 478 | 109.060 |
 
+From `v2.13.0`, results use the long-sentence cases of the fourth reading correction, which types the erhua 儿 as `er` (19 cases; see [BENCHMARK.md](BENCHMARK.md)); `v2.12.0` and earlier versions were measured on the cases before it.
+
 From `v2.3.0`, results use the long-sentence cases of the second reading correction (see [BENCHMARK.md](BENCHMARK.md)). For `v2.2.0`, regular values were re-measured on the corrected cases with the `v2.2.0` runtime and benchmark dictionary and compare with later releases; italic values are those published with `v2.2.0` and compare with earlier releases. A column with one value is the same in both.
 
 From `v1.30.0`, this benchmark treats `他` and `她` as equivalent at the same character positions. For `v1.29.0`, regular values are rescored from the saved results using this rule, while italic values retain the previous strict rule. Predictive prompt coverage and latency are unchanged. `v1.28.0` and earlier releases use the strict rule; releases from `v1.30.0` onward publish only the new-rule results.
@@ -361,6 +375,7 @@ This benchmark types 1,018 sentences of the fixed long-sentence corpus key by ke
 
 | Version | Keys Saved | Hints Right | Tabs | Key P95 (ms) | Hint P95 (ms) |
 | --- | --- | --- | --- | --- | --- |
+| `v2.13.0` | 12399/35563 (34.86%) | 3875/16788 (23.08%) | 3052 | 42.829 | 66.671 |
 | `v2.12.0` | 12403/35563 (34.88%) | 3873/16790 (23.07%) | 3049 | 45.764 | 69.882 |
 | `v2.11.0` | 11044/35563 (31.05%) | 3532/17718 (19.93%) | 2539 | 57.075 | 87.276 |
 | `v2.10.0` | 3986/35563 (11.21%) | 2090/11887 (17.58%) | 1163 | 74.054 | 119.668 |
