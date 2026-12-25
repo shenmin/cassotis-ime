@@ -31,6 +31,7 @@ uses
     nc_dpi_scale,
     nc_version_info,
     nc_shortcut,
+    nc_candidate_theme,
     nc_status_widget_policy,
     nc_status_widget_appearance,
     nc_tray_icon_appearance,
@@ -91,6 +92,9 @@ type
         m_tray_state_inited: Boolean;
         m_status_form: TForm;
         m_status_panel: TPanel;
+        m_status_theme: TncCandidateColorTheme;
+        m_status_color_scheme: Integer;
+        m_status_dividers: array[0..2] of TShape;
         m_status_logo: TPaintBox;
         m_status_logo_icon: TIcon;
         m_status_logo_bitmap: TGPBitmap;
@@ -134,11 +138,9 @@ type
         m_status_metrics_refresh_pending: Boolean;
         function create_mode_icon(const text: string; const background_color: TColor): TIcon;
         function create_status_logo_bitmap_from_icon(const icon: TIcon; const target_size: Integer): TGPBitmap;
-        function create_status_logo_bitmap_from_resource(const resource_name: string; const target_size: Integer): TGPBitmap;
         function status_point_in_control(const control: TControl; const screen_point: TPoint): Boolean;
         function get_version_menu_caption: string;
         function get_status_logo_hint: string;
-        procedure rebuild_status_logo_bitmap;
         procedure load_runtime_identity;
         procedure status_logo_paint(Sender: TObject);
         procedure status_punct_paint(Sender: TObject);
@@ -152,6 +154,8 @@ type
         procedure publish_tray_icon;
         procedure configure_menu;
         procedure configure_status_widget;
+        procedure apply_status_widget_theme(const color_scheme: Integer);
+        procedure layout_status_widget(const dpi: Integer);
         procedure apply_status_widget_font_metrics(const dpi: Integer);
         function get_config_write_time: TDateTime;
         procedure load_status_widget_state;
@@ -161,7 +165,8 @@ type
         procedure queue_status_widget_metrics_refresh;
         procedure enforce_status_form_toolwindow_style;
         procedure apply_status_widget_visibility;
-        procedure preview_status_widget(const transparency: Integer; const preview_visible: Boolean);
+        procedure preview_status_widget(const transparency, color_scheme: Integer;
+            const preview_visible: Boolean);
         procedure refresh_state_from_host;
         procedure start_active_state_thread;
         procedure stop_active_state_thread;
@@ -222,6 +227,9 @@ type
     end;
 
 implementation
+
+uses
+    nc_candidate_window;
 
 const
     c_product_display_name = 'Cassotis IME－言泉输入法';
@@ -348,37 +356,6 @@ begin
     end;
 end;
 
-function get_control_dpi(const control: TControl): Integer;
-var
-    win_control: TWinControl;
-begin
-    Result := Screen.PixelsPerInch;
-    if Result <= 0 then
-    begin
-        Result := 96;
-    end;
-
-    if control = nil then
-    begin
-        Exit;
-    end;
-
-    if control is TWinControl then
-    begin
-        win_control := TWinControl(control);
-        if win_control.HandleAllocated then
-        begin
-            Result := get_window_dpi(win_control.Handle);
-            Exit;
-        end;
-    end;
-
-    if (control.Parent <> nil) and control.Parent.HandleAllocated then
-    begin
-        Result := get_window_dpi(control.Parent.Handle);
-    end;
-end;
-
 function scale_int_for_dpi(const value: Integer; const dpi: Integer): Integer;
 var
     effective_dpi: Integer;
@@ -410,6 +387,38 @@ begin
         Exit;
     end;
     canvas.Font.Height := nc_font_height_for_dpi(point_size, dpi);
+end;
+
+type
+    TncStatusLabel = class(TLabel)
+    protected
+        procedure Paint; override;
+    public
+        badge: Boolean;
+        disabled_color: TColor;
+    end;
+
+procedure TncStatusLabel.Paint;
+var
+    bounds: TRect;
+    radius: Integer;
+begin
+    // A disabled VCL label embosses the text in system colors, even on dark skins.
+    bounds := ClientRect;
+    if badge then
+    begin
+        radius := Height div 2;
+        Canvas.Brush.Style := bsSolid;
+        Canvas.Brush.Color := Color;
+        Canvas.Pen.Color := Color;
+        Canvas.RoundRect(0, 0, Width, Height, radius, radius);
+    end;
+    Canvas.Brush.Style := bsClear;
+    Canvas.Font.Assign(Font);
+    if not Enabled then
+        Canvas.Font.Color := disabled_color;
+    DrawText(Canvas.Handle, PChar(Caption), Length(Caption), bounds,
+        DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
 end;
 
 procedure TncStatusForm.CreateParams(var Params: TCreateParams);
@@ -625,97 +634,12 @@ begin
     graphics.Free;
 end;
 
-function TncTrayHost.create_status_logo_bitmap_from_resource(const resource_name: string;
-    const target_size: Integer): TGPBitmap;
+function status_argb(const color: TColor): TGPColor;
 var
-    resource_stream: TResourceStream;
-    resource_adapter: IStream;
-    source_bitmap: TGPBitmap;
-    graphics: TGPGraphics;
-    bitmap_size: Integer;
+    rgb: COLORREF;
 begin
-    Result := nil;
-    if Trim(resource_name) = '' then
-    begin
-        Exit;
-    end;
-
-    bitmap_size := target_size;
-    if bitmap_size < 16 then
-    begin
-        bitmap_size := 16;
-    end;
-
-    resource_stream := nil;
-    resource_adapter := nil;
-    source_bitmap := nil;
-    try
-        resource_stream := TResourceStream.Create(HInstance, resource_name, RT_RCDATA);
-        resource_adapter := TStreamAdapter.Create(resource_stream, soReference) as IStream;
-        source_bitmap := TGPBitmap.Create(resource_adapter);
-        Result := TGPBitmap.Create(bitmap_size, bitmap_size, PixelFormat32bppPARGB);
-        graphics := TGPGraphics.Create(Result);
-        try
-            graphics.Clear(MakeColor(0, 0, 0, 0));
-            graphics.SetCompositingQuality(CompositingQualityHighQuality);
-            graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-            graphics.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-            graphics.SetSmoothingMode(SmoothingModeHighQuality);
-            graphics.DrawImage(source_bitmap, 0, 0, bitmap_size, bitmap_size);
-        finally
-            graphics.Free;
-        end;
-    except
-        if Result <> nil then
-        begin
-            Result.Free;
-            Result := nil;
-        end;
-    end;
-    if source_bitmap <> nil then
-    begin
-        source_bitmap.Free;
-    end;
-    resource_adapter := nil;
-    if resource_stream <> nil then
-    begin
-        resource_stream.Free;
-    end;
-end;
-
-procedure TncTrayHost.rebuild_status_logo_bitmap;
-var
-    target_size: Integer;
-begin
-    if m_status_logo_bitmap <> nil then
-    begin
-        m_status_logo_bitmap.Free;
-        m_status_logo_bitmap := nil;
-    end;
-
-    if m_status_logo = nil then
-    begin
-        Exit;
-    end;
-
-    target_size := m_status_logo.Width - 2;
-    if m_status_logo.Height - 2 < target_size then
-    begin
-        target_size := m_status_logo.Height - 2;
-    end;
-    if target_size < 16 then
-    begin
-        target_size := 16;
-    end;
-
-    m_status_logo_bitmap := create_status_logo_bitmap_from_resource(c_status_logo_mark_resource_name, target_size);
-
-    if (m_status_logo_bitmap = nil) and (m_status_logo_icon <> nil) and
-        (not m_status_logo_icon.Empty) and (m_status_logo_icon.Handle <> 0) then
-    begin
-        m_status_logo_bitmap := create_status_logo_bitmap_from_icon(m_status_logo_icon, target_size);
-    end;
-
+    rgb := ColorToRGB(color);
+    Result := MakeColor(255, GetRValue(rgb), GetGValue(rgb), GetBValue(rgb));
 end;
 
 destructor TncTrayHost.Destroy;
@@ -731,11 +655,7 @@ begin
         m_ipc_client.Free;
         m_ipc_client := nil;
     end;
-    if m_status_logo_bitmap <> nil then
-    begin
-        m_status_logo_bitmap.Free;
-        m_status_logo_bitmap := nil;
-    end;
+    m_status_logo_bitmap.Free;
     if m_status_logo_icon <> nil then
     begin
         m_status_logo_icon.Free;
@@ -765,78 +685,50 @@ end;
 
 procedure TncTrayHost.status_logo_paint(Sender: TObject);
 var
-    paint_box: TPaintBox;
-    draw_rect: TRect;
     graphics: TGPGraphics;
-    icon_width: Integer;
-    icon_height: Integer;
+    disc: TGPSolidBrush;
+    w, h, x, y, size: Integer;
+    background: TColor;
 begin
-    if not (Sender is TPaintBox) then
-    begin
-        Exit;
-    end;
+    w := m_status_logo.Width;
+    h := m_status_logo.Height;
+    if (w < 1) or (h < 1) then Exit;
+    background := m_status_theme.background_color;
+    m_status_logo.Canvas.Brush.Color := background;
+    m_status_logo.Canvas.FillRect(m_status_logo.ClientRect);
+    size := scale_int_for_dpi(20, m_status_scaled_dpi);
 
-    paint_box := TPaintBox(Sender);
-    paint_box.Canvas.Brush.Color := m_status_panel.Color;
-    paint_box.Canvas.FillRect(paint_box.ClientRect);
-    draw_rect := paint_box.ClientRect;
-    InflateRect(draw_rect, -1, -1);
-
+    if (m_status_logo_bitmap <> nil) and (Integer(m_status_logo_bitmap.GetHeight) <> size) then
+        FreeAndNil(m_status_logo_bitmap);
     if m_status_logo_bitmap = nil then
     begin
-        rebuild_status_logo_bitmap;
+        m_status_logo_bitmap := scaled_candidate_bitmap(c_status_logo_mark_resource_name, size);
+        if m_status_logo_bitmap = nil then
+            m_status_logo_bitmap := create_status_logo_bitmap_from_icon(m_status_logo_icon, size);
     end;
+    if m_status_logo_bitmap = nil then Exit;
 
-    if m_status_logo_bitmap <> nil then
-    begin
-        icon_width := m_status_logo_bitmap.GetWidth;
-        icon_height := m_status_logo_bitmap.GetHeight;
-        if icon_width > (draw_rect.Right - draw_rect.Left) then
+    graphics := TGPGraphics.Create(m_status_logo.Canvas.Handle);
+    try
+        graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
+        graphics.SetInterpolationMode(InterpolationModeNearestNeighbor);
+        if GetGValue(ColorToRGB(background)) < 128 then
         begin
-            icon_width := draw_rect.Right - draw_rect.Left;
+            graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+            size := scale_int_for_dpi(26, m_status_scaled_dpi);
+            disc := TGPSolidBrush.Create(status_argb(m_status_theme.text_color));
+            try
+                graphics.FillEllipse(disc, (w - size) div 2, (h - size) div 2, size, size);
+            finally
+                disc.Free;
+            end;
         end;
-        if icon_height > (draw_rect.Bottom - draw_rect.Top) then
-        begin
-            icon_height := draw_rect.Bottom - draw_rect.Top;
-        end;
-        draw_rect.Left := draw_rect.Left + (((draw_rect.Right - draw_rect.Left) - icon_width) div 2);
-        draw_rect.Top := draw_rect.Top + (((draw_rect.Bottom - draw_rect.Top) - icon_height) div 2);
-        graphics := TGPGraphics.Create(paint_box.Canvas.Handle);
-        try
-            graphics.SetCompositingQuality(CompositingQualityHighQuality);
-            graphics.SetInterpolationMode(InterpolationModeNearestNeighbor);
-            graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
-            graphics.SetSmoothingMode(SmoothingModeHighQuality);
-            graphics.DrawImage(m_status_logo_bitmap, draw_rect.Left, draw_rect.Top, icon_width, icon_height);
-        finally
-            graphics.Free;
-        end;
-        Exit;
-    end;
-
-    if (m_status_logo_icon <> nil) and (not m_status_logo_icon.Empty) and (m_status_logo_icon.Handle <> 0) then
-    begin
-        icon_width := draw_rect.Right - draw_rect.Left;
-        icon_height := draw_rect.Bottom - draw_rect.Top;
-        if icon_width < 1 then
-        begin
-            icon_width := 1;
-        end;
-        if icon_height < 1 then
-        begin
-            icon_height := 1;
-        end;
-        DrawIconEx(
-            paint_box.Canvas.Handle,
-            draw_rect.Left,
-            draw_rect.Top,
-            m_status_logo_icon.Handle,
-            icon_width,
-            icon_height,
-            0,
-            0,
-            DI_NORMAL
-        );
+        x := (w - Integer(m_status_logo_bitmap.GetWidth)) div 2;
+        y := (h - Integer(m_status_logo_bitmap.GetHeight)) div 2;
+        graphics.DrawImage(m_status_logo_bitmap, x, y, Integer(m_status_logo_bitmap.GetWidth),
+            Integer(m_status_logo_bitmap.GetHeight));
+    finally
+        graphics.Free;
     end;
 end;
 
@@ -869,16 +761,11 @@ begin
     punctuation_enabled := nc_status_widget_control_enabled(
         m_engine_config.input_mode, swc_punctuation);
     if punctuation_enabled then
-    begin
-        paint_box.Canvas.Font.Color := RGB(100, 72, 24);
-        mark_color := MakeColor(255, 100, 72, 24);
-    end
+        paint_box.Canvas.Font.Color := m_status_theme.text_color
     else
-    begin
-        paint_box.Canvas.Font.Color := RGB(132, 139, 148);
-        mark_color := MakeColor(255, 132, 139, 148);
-    end;
-    dpi := get_control_dpi(paint_box);
+        paint_box.Canvas.Font.Color := m_status_theme.muted_text_color;
+    mark_color := status_argb(paint_box.Canvas.Font.Color);
+    dpi := m_status_scaled_dpi;
     show_full_width_punct := punctuation_enabled and
         m_engine_config.punctuation_full_width;
 
@@ -1264,7 +1151,18 @@ end;
 
 procedure TncTrayHost.configure_status_widget;
 var
-    divider: TBevel;
+    i: Integer;
+
+    function new_label(const hint: string): TncStatusLabel;
+    begin
+        Result := TncStatusLabel.Create(m_status_panel);
+        Result.Parent := m_status_panel;
+        Result.AutoSize := False;
+        Result.Transparent := True;
+        Result.ParentShowHint := False;
+        Result.ShowHint := False;
+        Result.Hint := hint;
+    end;
 begin
     m_status_form := TncStatusForm.CreateNew(Self);
     m_status_form.BorderStyle := bsNone;
@@ -1276,7 +1174,6 @@ begin
     m_status_form.FormStyle := fsStayOnTop;
     m_status_form.Width := c_status_widget_default_width;
     m_status_form.Height := c_status_widget_default_height;
-    m_status_form.Color := RGB(190, 196, 204);
     m_status_form.AlphaBlend := False;
     m_status_form.KeyPreview := False;
     m_status_form.PopupMode := pmNone;
@@ -1292,7 +1189,8 @@ begin
     m_status_panel.Height := m_status_form.ClientHeight - 2;
     m_status_panel.Anchors := [akLeft, akTop, akRight, akBottom];
     m_status_panel.BevelOuter := bvNone;
-    m_status_panel.Color := RGB(226, 231, 237);
+    m_status_panel.ShowCaption := False;
+    m_status_panel.DoubleBuffered := True;
     m_status_panel.Font.Name := 'Microsoft YaHei UI';
     m_status_panel.Font.Size := 9;
     m_status_panel.ParentBackground := False;
@@ -1301,10 +1199,6 @@ begin
     m_status_logo_bitmap := nil;
     m_status_logo := TPaintBox.Create(m_status_panel);
     m_status_logo.Parent := m_status_panel;
-    m_status_logo.Left := 10;
-    m_status_logo.Top := 8;
-    m_status_logo.Width := 22;
-    m_status_logo.Height := 22;
     m_status_logo.ParentShowHint := False;
     m_status_logo.ShowHint := False;
     m_status_logo.Hint := get_status_logo_hint;
@@ -1318,110 +1212,26 @@ begin
     begin
         m_status_logo_icon.Assign(m_tray_icon.Icon);
     end;
-    rebuild_status_logo_bitmap;
 
-    m_status_label_mode := TLabel.Create(m_status_panel);
-    m_status_label_mode.Parent := m_status_panel;
-    m_status_label_mode.Left := 42;
-    m_status_label_mode.Top := 11;
-    m_status_label_mode.Width := 28;
-    m_status_label_mode.Height := 18;
-    m_status_label_mode.AutoSize := False;
-    m_status_label_mode.Alignment := taCenter;
-    m_status_label_mode.Layout := tlCenter;
-    m_status_label_mode.Font.Color := RGB(31, 63, 116);
+    for i := Low(m_status_dividers) to High(m_status_dividers) do
+    begin
+        m_status_dividers[i] := TShape.Create(m_status_panel);
+        m_status_dividers[i].Parent := m_status_panel;
+        m_status_dividers[i].Enabled := False;
+    end;
+
+    m_status_label_mode := new_label('切换中文/英文');
+    TncStatusLabel(m_status_label_mode).badge := True;
     m_status_label_mode.Font.Style := [fsBold];
-    m_status_label_mode.Transparent := True;
-    m_status_label_mode.ParentShowHint := False;
-    m_status_label_mode.ShowHint := False;
-    m_status_label_mode.Hint := '切换中文/英文';
     m_status_label_mode.Cursor := crHandPoint;
-
-    divider := TBevel.Create(m_status_panel);
-    divider.Parent := m_status_panel;
-    divider.Left := 76;
-    divider.Top := 11;
-    divider.Width := 2;
-    divider.Height := 18;
-    divider.Shape := bsLeftLine;
-
-    m_status_label_variant := TLabel.Create(m_status_panel);
-    m_status_label_variant.Parent := m_status_panel;
-    m_status_label_variant.Left := 84;
-    m_status_label_variant.Top := 11;
-    m_status_label_variant.Width := 24;
-    m_status_label_variant.Height := 18;
-    m_status_label_variant.AutoSize := False;
-    m_status_label_variant.Alignment := taCenter;
-    m_status_label_variant.Layout := tlCenter;
-    m_status_label_variant.Font.Color := RGB(70, 78, 92);
-    m_status_label_variant.Transparent := True;
-    m_status_label_variant.ParentShowHint := False;
-    m_status_label_variant.ShowHint := False;
-    m_status_label_variant.Hint := '切换简体/繁体';
+    m_status_label_variant := new_label('切换简体/繁体');
     m_status_label_variant.Cursor := crHandPoint;
-
-    divider := TBevel.Create(m_status_panel);
-    divider.Parent := m_status_panel;
-    divider.Left := 114;
-    divider.Top := 11;
-    divider.Width := 2;
-    divider.Height := 18;
-    divider.Shape := bsLeftLine;
-
-    m_status_label_scheme := TLabel.Create(m_status_panel);
-    m_status_label_scheme.Parent := m_status_panel;
-    m_status_label_scheme.Left := 122;
-    m_status_label_scheme.Top := 11;
-    m_status_label_scheme.Width := 24;
-    m_status_label_scheme.Height := 18;
-    m_status_label_scheme.AutoSize := False;
-    m_status_label_scheme.Alignment := taCenter;
-    m_status_label_scheme.Layout := tlCenter;
-    m_status_label_scheme.Font.Color := RGB(48, 89, 94);
-    m_status_label_scheme.Transparent := True;
-    m_status_label_scheme.ParentShowHint := False;
-    m_status_label_scheme.ShowHint := False;
-    m_status_label_scheme.Hint := '拼音方案：全拼';
-
-    divider := TBevel.Create(m_status_panel);
-    divider.Parent := m_status_panel;
-    divider.Left := 152;
-    divider.Top := 11;
-    divider.Width := 2;
-    divider.Height := 18;
-    divider.Shape := bsLeftLine;
-
-    m_status_label_full_width := TLabel.Create(m_status_panel);
-    m_status_label_full_width.Parent := m_status_panel;
-    m_status_label_full_width.Left := 160;
-    m_status_label_full_width.Top := 11;
-    m_status_label_full_width.Width := 24;
-    m_status_label_full_width.Height := 18;
-    m_status_label_full_width.AutoSize := False;
-    m_status_label_full_width.Alignment := taCenter;
-    m_status_label_full_width.Layout := tlCenter;
-    m_status_label_full_width.Font.Color := RGB(84, 70, 40);
-    m_status_label_full_width.Transparent := True;
-    m_status_label_full_width.ParentShowHint := False;
-    m_status_label_full_width.ShowHint := False;
-    m_status_label_full_width.Hint := '切换全角/半角';
+    m_status_label_scheme := new_label('拼音方案：全拼');
+    m_status_label_full_width := new_label('切换全角/半角');
     m_status_label_full_width.Cursor := crHandPoint;
-
-    divider := TBevel.Create(m_status_panel);
-    divider.Parent := m_status_panel;
-    divider.Left := 190;
-    divider.Top := 11;
-    divider.Width := 2;
-    divider.Height := 18;
-    divider.Shape := bsLeftLine;
 
     m_status_label_punct := TPaintBox.Create(m_status_panel);
     m_status_label_punct.Parent := m_status_panel;
-    m_status_label_punct.Left := 198;
-    m_status_label_punct.Top := 9;
-    m_status_label_punct.Width := 40;
-    m_status_label_punct.Height := 20;
     m_status_label_punct.ParentShowHint := False;
     m_status_label_punct.ShowHint := False;
     m_status_label_punct.Hint := '切换中文/英文标点';
@@ -1430,15 +1240,10 @@ begin
 
     m_status_btn_settings := TncModernButton.Create(m_status_panel);
     m_status_btn_settings.Parent := m_status_panel;
-    m_status_btn_settings.Left := 246;
-    m_status_btn_settings.Top := 8;
-    m_status_btn_settings.Width := 30;
-    m_status_btn_settings.Height := 24;
     m_status_btn_settings.Caption := #$E713;
     m_status_btn_settings.Font.Name := 'Segoe MDL2 Assets';
     m_status_btn_settings.Font.Size := 10;
     m_status_btn_settings.VisualKind := mbkGhost;
-    m_status_btn_settings.GhostBackgroundColor := m_status_panel.Color;
     m_status_btn_settings.ParentShowHint := False;
     m_status_btn_settings.ShowHint := False;
     m_status_btn_settings.Hint := '设置';
@@ -1494,8 +1299,64 @@ begin
     m_status_label_punct.OnMouseEnter := status_label_mouse_enter;
     m_status_label_punct.OnMouseLeave := status_label_mouse_leave;
 
+    m_status_color_scheme := -1;
+    apply_status_widget_theme(m_engine_config.candidate_color_scheme);
     enforce_status_form_toolwindow_style;
     refresh_status_widget_frame;
+end;
+
+procedure TncTrayHost.layout_status_widget(const dpi: Integer);
+const
+    mode_x = 56;
+    step = 39;
+var
+    i: Integer;
+
+    procedure place(const control: TControl; const center, width, height: Integer);
+    var
+        w, h: Integer;
+    begin
+        w := scale_int_for_dpi(width, dpi);
+        h := scale_int_for_dpi(height, dpi);
+        control.SetBounds(scale_int_for_dpi(center, dpi) - w div 2,
+            (m_status_panel.Height - h) div 2, w, h);
+    end;
+begin
+    m_status_logo.SetBounds(0, 0, scale_int_for_dpi(40, dpi), m_status_panel.Height);
+    place(m_status_label_mode, mode_x, 28, 24);
+    place(m_status_label_variant, mode_x + step, 26, 24);
+    place(m_status_label_scheme, mode_x + 2 * step, 26, 24);
+    place(m_status_label_full_width, mode_x + 3 * step, 26, 24);
+    place(m_status_label_punct, 218, 40, 20);
+    place(m_status_btn_settings, 261, 30, 24);
+    for i := Low(m_status_dividers) to High(m_status_dividers) do
+        place(m_status_dividers[i], mode_x + (i + 1) * step + step div 2, 1, 14);
+end;
+
+procedure TncTrayHost.apply_status_widget_theme(const color_scheme: Integer);
+var
+    scheme, i: Integer;
+begin
+    scheme := nc_normalize_candidate_color_scheme(color_scheme);
+    if (m_status_form = nil) or (scheme = m_status_color_scheme) then Exit;
+    m_status_color_scheme := scheme;
+    m_status_theme := nc_candidate_color_theme(scheme);
+    m_status_form.Color := m_status_theme.border_color;
+    m_status_panel.Color := m_status_theme.background_color;
+    m_status_label_mode.Color := m_status_theme.selected_background_color;
+    m_status_label_mode.Font.Color := m_status_theme.selected_lm_compound_text_color;
+    m_status_label_variant.Font.Color := m_status_theme.text_color;
+    m_status_label_scheme.Font.Color := m_status_theme.text_color;
+    m_status_label_full_width.Font.Color := m_status_theme.text_color;
+    TncStatusLabel(m_status_label_variant).disabled_color := m_status_theme.muted_text_color;
+    TncStatusLabel(m_status_label_scheme).disabled_color := m_status_theme.muted_text_color;
+    m_status_btn_settings.GhostColorScheme := scheme;
+    for i := Low(m_status_dividers) to High(m_status_dividers) do
+    begin
+        m_status_dividers[i].Pen.Color := m_status_theme.border_color;
+        m_status_dividers[i].Brush.Color := m_status_theme.border_color;
+    end;
+    m_status_panel.Invalidate;
 end;
 
 procedure TncTrayHost.apply_status_widget_font_metrics(const dpi: Integer);
@@ -1959,6 +1820,8 @@ begin
         full_width_text := '半';
     end;
 
+    if not m_status_widget_preview then
+        apply_status_widget_theme(m_engine_config.candidate_color_scheme);
     m_status_label_mode.Caption := mode_text;
     m_status_label_variant.Caption := variant_text;
     m_status_label_scheme.Caption := scheme_text;
@@ -1980,20 +1843,13 @@ begin
     begin
         m_status_label_variant.Cursor := crHandPoint;
         m_status_label_punct.Cursor := crHandPoint;
-        m_status_label_variant.Font.Color := RGB(70, 78, 92);
-        m_status_label_scheme.Font.Color := RGB(48, 89, 94);
         if not variant_enabled then
-        begin
             m_status_label_variant.Cursor := crDefault;
-            m_status_label_variant.Font.Color := RGB(132, 139, 148);
-        end;
     end
     else
     begin
         m_status_label_variant.Cursor := crDefault;
         m_status_label_punct.Cursor := crDefault;
-        m_status_label_variant.Font.Color := RGB(132, 139, 148);
-        m_status_label_scheme.Font.Color := RGB(132, 139, 148);
     end;
     m_status_label_full_width.Caption := full_width_text;
     m_status_label_punct.Invalidate;
@@ -2062,11 +1918,7 @@ begin
         end;
     end;
 
-    rebuild_status_logo_bitmap;
-    if m_status_logo <> nil then
-    begin
-        m_status_logo.Invalidate;
-    end;
+    layout_status_widget(dpi);
 end;
 
 procedure TncTrayHost.queue_status_widget_metrics_refresh;
@@ -2131,13 +1983,20 @@ begin
     end;
 end;
 
-procedure TncTrayHost.preview_status_widget(const transparency: Integer; const preview_visible: Boolean);
+procedure TncTrayHost.preview_status_widget(const transparency, color_scheme: Integer;
+    const preview_visible: Boolean);
 begin
     m_status_widget_preview := m_settings_dialog_open and preview_visible;
     if m_status_widget_preview then
-        nc_apply_status_widget_transparency(m_status_form, transparency)
+    begin
+        apply_status_widget_theme(color_scheme);
+        nc_apply_status_widget_transparency(m_status_form, transparency);
+    end
     else
+    begin
+        apply_status_widget_theme(m_engine_config.candidate_color_scheme);
         nc_apply_status_widget_transparency(m_status_form, m_status_widget_transparency);
+    end;
     apply_status_widget_visibility;
 end;
 
@@ -2584,9 +2443,9 @@ begin
             begin
                 Result := Self.clear_user_dictionary;
             end,
-            procedure(const transparency: Integer; const preview_visible: Boolean)
+            procedure(const transparency, color_scheme: Integer; const preview_visible: Boolean)
             begin
-                preview_status_widget(transparency, preview_visible);
+                preview_status_widget(transparency, color_scheme, preview_visible);
             end,
             function(const path: string; out entries, imported: Integer): Boolean
             begin
@@ -2603,6 +2462,7 @@ begin
     finally
         m_status_widget_preview := False;
         m_settings_dialog_open := False;
+        apply_status_widget_theme(m_engine_config.candidate_color_scheme);
         nc_apply_status_widget_transparency(m_status_form, m_status_widget_transparency);
         m_last_state_poll_tick := 0;
         refresh_state_from_host;

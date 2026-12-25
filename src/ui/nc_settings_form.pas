@@ -51,10 +51,10 @@ type
         m_default_button: Boolean;
         m_cancel_button: Boolean;
         m_focusable: Boolean;
-        m_ghost_background_color: TColor;
+        m_ghost_color_scheme: Integer;
         procedure set_caption(const value: string);
         procedure set_kind(const value: TncModernButtonKind);
-        procedure set_ghost_background_color(const value: TColor);
+        procedure set_ghost_color_scheme(const value: Integer);
         procedure CMMouseEnter(var Message: TMessage); message CM_MOUSEENTER;
         procedure CMMouseLeave(var Message: TMessage); message CM_MOUSELEAVE;
         procedure CMEnabledChanged(var Message: TMessage); message CM_ENABLEDCHANGED;
@@ -74,7 +74,7 @@ type
         property Cancel: Boolean read m_cancel_button write m_cancel_button default False;
         property Focusable: Boolean read m_focusable write m_focusable default True;
         property VisualKind: TncModernButtonKind read m_kind write set_kind;
-        property GhostBackgroundColor: TColor read m_ghost_background_color write set_ghost_background_color default clBtnFace;
+        property GhostColorScheme: Integer read m_ghost_color_scheme write set_ghost_color_scheme default c_default_candidate_color_scheme;
         property Align;
         property Anchors;
         property Enabled;
@@ -203,7 +203,7 @@ type
     TncApplySettingsProc = reference to procedure(const engine_config: TncEngineConfig;
         const log_config: TncLogConfig; const status_widget_visible: Boolean;
         const status_widget_transparency: Integer);
-    TncPreviewStatusWidgetProc = reference to procedure(const transparency: Integer;
+    TncPreviewStatusWidgetProc = reference to procedure(const transparency, color_scheme: Integer;
         const preview_visible: Boolean);
     TncClearUserDictionaryProc = reference to function: Boolean;
     TncImportUserWordsProc = reference to function(const path: string;
@@ -894,7 +894,7 @@ begin
     m_kind := mbkSecondary;
     m_caption := '';
     m_focusable := True;
-    m_ghost_background_color := clBtnFace;
+    m_ghost_color_scheme := c_default_candidate_color_scheme;
     ParentFont := True;
     Font.Name := 'Microsoft YaHei UI';
     Font.Size := 9;
@@ -924,13 +924,13 @@ begin
     Invalidate;
 end;
 
-procedure TncModernButton.set_ghost_background_color(const value: TColor);
+procedure TncModernButton.set_ghost_color_scheme(const value: Integer);
 begin
-    if m_ghost_background_color = value then
+    if m_ghost_color_scheme = value then
     begin
         Exit;
     end;
-    m_ghost_background_color := value;
+    m_ghost_color_scheme := value;
     if m_kind = mbkGhost then
     begin
         Invalidate;
@@ -1021,6 +1021,7 @@ end;
 
 procedure TncModernButton.Paint;
 var
+    theme: TncCandidateColorTheme;
     draw_rect: TRect;
     text_rect: TRect;
     background_color: TColor;
@@ -1079,21 +1080,23 @@ begin
             end;
         mbkGhost:
             begin
-                background_color := m_ghost_background_color;
-                border_color := m_ghost_background_color;
-                text_color := RGB(70, 78, 90);
-                if m_hot then
-                begin
-                    text_color := RGB(32, 80, 168);
-                end;
-                if m_pressed then
-                begin
-                    text_color := RGB(24, 72, 156);
-                end;
+                theme := nc_candidate_color_theme(m_ghost_color_scheme);
+                background_color := theme.background_color;
+                Canvas.Brush.Style := bsSolid;
+                Canvas.Brush.Color := background_color;
+                Canvas.FillRect(ClientRect);
+                text_color := theme.text_color;
                 if is_disabled then
+                    text_color := theme.muted_text_color
+                else if m_hot or m_pressed then
                 begin
-                    text_color := RGB(180, 186, 194);
+                    text_color := theme.selected_lm_compound_text_color;
+                    if m_pressed then
+                        background_color := theme.selected_background_color
+                    else
+                        background_color := theme.active_row_background_color;
                 end;
+                border_color := background_color;
             end;
     else
         begin
@@ -2220,7 +2223,8 @@ begin
         try
             // Cancel, Esc, close and exceptions all restore the last applied value.
             if Assigned(on_preview_status_widget) then
-                on_preview_status_widget(form.m_status_widget_transparency, False);
+                on_preview_status_widget(form.m_status_widget_transparency,
+                    form.m_engine_config.candidate_color_scheme, False);
         finally
             form.Free;
         end;
@@ -5031,7 +5035,7 @@ begin
     if m_loading_controls or (m_track_status_widget_transparency = nil) or
         not Assigned(m_preview_status_widget_proc) then Exit;
     m_preview_status_widget_proc(m_track_status_widget_transparency.Position,
-        Visible and (m_page_control.ActivePage = m_tab_appearance));
+        get_selected_candidate_color_scheme, Visible and (m_page_control.ActivePage = m_tab_appearance));
 end;
 
 procedure TncSettingsForm.update_apply_button;
@@ -5251,6 +5255,8 @@ begin
     update_fuzzy_pinyin_controls;
     update_punctuation_controls;
     update_candidate_preview;
+    if m_page_control.ActivePage = m_tab_appearance then
+        preview_status_widget;
     update_apply_button;
 end;
 
@@ -5551,6 +5557,8 @@ end;
 procedure TncSettingsForm.on_candidate_appearance_change(Sender: TObject);
 begin
     update_candidate_preview;
+    if Sender = m_combo_candidate_color_scheme then
+        preview_status_widget;
     mark_dirty(Sender);
 end;
 
