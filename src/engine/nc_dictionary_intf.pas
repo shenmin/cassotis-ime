@@ -210,6 +210,11 @@ type
         { The same for everyday conversation (LCCC,
           dict_base_conversation_frequency). }
         function get_conversation_frequency_score(const text: string): Integer; virtual;
+        { How often the general text holds a single character alone, outside
+          the words counted, on the scale of the word frequencies (at least
+          300, about a thousand occurrences, for the rarer characters alike);
+          -1 for a text of more than one character or where nothing tells. }
+        function get_char_alone_score(const text: string): Integer; virtual;
         { Whether a word that crosses the end of the text's first Length(typed)
           characters, which read the typed syllables, reads one of them
           otherwise, where the typed syllable is a reading of the character
@@ -841,6 +846,11 @@ end;
 function TncDictionaryProvider.get_conversation_frequency_score(const text: string): Integer;
 begin
     Result := 0;
+end;
+
+function TncDictionaryProvider.get_char_alone_score(const text: string): Integer;
+begin
+    Result := -1;
 end;
 
 function TncDictionaryProvider.text_rereads_typed_syllables(const text: string;

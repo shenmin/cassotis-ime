@@ -519,6 +519,7 @@ type
             out removed: Integer): Boolean; override;
         function get_word_frequency_score(const text: string): Integer; override;
         function get_conversation_frequency_score(const text: string): Integer; override;
+        function get_char_alone_score(const text: string): Integer; override;
         function text_rereads_typed_syllables(const text: string;
             const typed: TArray<string>): Boolean; override;
         function text_misreads_typed_syllables(const text: string;
@@ -20627,6 +20628,16 @@ begin
             last := middle - 1;
     end;
     Result := c_character_alone_floor;
+end;
+
+function TncSqliteDictionary.get_char_alone_score(const text: string): Integer;
+begin
+    // A character beyond the Basic Multilingual Plane is in no table (its
+    // first surrogate half neither): the floor of the rarer characters.
+    if (Length(text) = 1) or ((Length(text) = 2) and Char.IsSurrogatePair(text[1], text[2])) then
+        Result := char_alone_score(text[1])
+    else
+        Result := -1;
 end;
 
 // The short-phrase stage puts a phrase together from the typed syllables, each

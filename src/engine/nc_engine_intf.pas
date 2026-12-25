@@ -6551,11 +6551,11 @@ end;
 // A syllable typed whole whose letters also spell a word of two syllables, the
 // second beginning with a vowel (ni'an 你按, xi'an 西安, qi'e 企鹅: words the
 // dictionary keeps under their apostrophe key, never under the syllable's),
-// shows the most common such word in the last place of its first page, behind
-// the syllable's characters (keep_visible_split_syllable_word in
-// get_candidates; the user, 2026-12-02: "能否让“你按”也出现，但是排名靠后（但保留在
-// 第一页）？"). Only a word the general text or conversation writes about 100
-// times or more: 骥骜 of jiao and 凄暗 of qian stay off the page. Each of its
+// shows the most common such word on its first page, behind the syllable's
+// characters that stand alone in the general text more often than it writes
+// the word, at most last (keep_visible_split_syllable_word in get_candidates;
+// the user, 2026-12-02: "能否让“你按”也出现，但是排名靠后（但保留在第一页）？"). Only a word the general text or conversation writes about
+// 100 times or more: 骥骜 of jiao and 凄暗 of qian stay off the page. Each of its
 // characters has to read its syllable: the strict lookup of ji'a also returns
 // 吉安 (ji'an), which is no reading of "jia".
 procedure TncEngine.append_split_syllable_word;
@@ -191615,9 +191615,15 @@ var
         end;
 
         // The common word a syllable's letters spell as two syllables
-        // (append_split_syllable_word: 你按 for nian) takes the last place of
-        // the first page, behind the syllable's characters; the page's last
-        // character goes to the next page. The word is put into the page and
+        // (append_split_syllable_word: 你按 for nian) goes on the first page
+        // behind the syllable's characters that the general text writes
+        // alone at least as often as it writes the word, never before the
+        // first and at most in the last place; the character it pushes off
+        // the page goes to the next page. 图案 (465 in the word frequencies)
+        // is second on tuan, behind 团 (522; 湍 322), where it had stood last,
+        // and 西安 (490) fifth on xian, before 险 (487) (the user, 2026-12-25:
+        // "tuan的拼音，图案排前两个，首选或者次选，不要排后面", "好，西安第五可以");
+        // 你按 (241) stays last on nian. The word is put into the page and
         // into the frozen later pages, not into the candidates: a change of
         // the candidates would leave the later pages the short pool froze
         // stale, and the pages rebuilt from the candidates instead leave out
@@ -191630,8 +191636,14 @@ var
                 (m_confirmed_text = '') and is_single_full_syllable_composition;
         end;
 
+        function is_split_syllable_word(const candidate: TncCandidate): Boolean;
+        begin
+            Result := (candidate.source <> cs_custom_phrase) and (Trim(candidate.comment) = '') and
+                (Trim(candidate.text) = m_split_syllable_word[0].text);
+        end;
+
         procedure keep_visible_split_syllable_word;
-        var word: TncCandidate; idx, source: Integer;
+        var word: TncCandidate; idx, source, last, place, frequency, alone: Integer;
         begin
             if not split_syllable_word_wanted then Exit;
             word := m_split_syllable_word[0];
@@ -191644,10 +191656,38 @@ var
                     source := idx;
                     Break;
                 end;
+            // Its place among the page's other candidates (counted without
+            // it): behind each character from the second on that stands alone
+            // in the general text at least as often as the text writes the
+            // word; before the first that does not, and before a partial or
+            // anything else that is no character of the syllable. Where the
+            // dictionary tells neither count, the last place, as before.
+            last := Min(Length(Result), visible_page_size - 1);
+            frequency := m_dictionary.get_word_frequency_score(word.text);
+            place := 0;
+            for idx := 0 to High(Result) do
+            begin
+                if place >= last then Break;
+                if is_split_syllable_word(Result[idx]) then Continue;
+                if place > 0 then
+                begin
+                    if (Trim(Result[idx].comment) <> '') or
+                        (Length(split_text_units(Trim(Result[idx].text))) <> 1) then
+                        Break;
+                    alone := m_dictionary.get_char_alone_score(Trim(Result[idx].text));
+                    if (alone < 0) or (frequency <= 0) then
+                    begin
+                        place := last;
+                        Break;
+                    end;
+                    if alone < frequency then Break;
+                end;
+                Inc(place);
+            end;
             // promote_char_lm_candidate moves it there from any other place,
             // on the page and in the frozen pool.
             promote_char_lm_candidate(Result, visible_source_indices, word, source,
-                visible_page_size, 0, Min(Length(Result), visible_page_size - 1));
+                visible_page_size, 0, Min(Max(1, place), last));
         end;
 
         // Emoji after the words that have one ([engine] emoji_candidates,
@@ -191681,12 +191721,14 @@ var
                 if pool[idx].source = cs_wubi then want_emoji := False;
             has_custom := prepend_custom_candidate(pool, sources);
             // The split word keeps the last place of the first page
-            // (keep_visible_split_syllable_word) whatever emoji come before.
+            // (keep_visible_split_syllable_word) whatever emoji come before,
+            // where it stands there; placed higher, it is one of the page's
+            // words.
             kept_last := -1;
             if split_syllable_word_wanted then
                 for idx := 0 to Min(High(pool), visible_page_size - 1) do
-                    if (pool[idx].source <> cs_custom_phrase) and (Trim(pool[idx].comment) = '') and
-                        (Trim(pool[idx].text) = m_split_syllable_word[0].text) then
+                    if is_split_syllable_word(pool[idx]) and
+                        (idx = Min(High(pool), visible_page_size - 1)) then
                         kept_last := idx;
             if not (want_emoji and nc_insert_emoji_into_pages(pool, sources, visible_page_size,
                 emoji_for_candidate, kept_last)) and not has_custom then Exit;
