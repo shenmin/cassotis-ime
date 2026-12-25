@@ -47,6 +47,18 @@ type
           in the language-model rerank only, not in the immediate choice. }
         function lookup_one_key_completion_extras(const pinyin_prefix: string;
             out results: TncOneKeyCompletionList): Boolean; virtual;
+        { The pool of lookup_one_key_completions as if the offline index held
+          no row of the prefix, and without the dictionary words of
+          weak_weight or less that the user never accepted. The engine asks
+          for it where that index holds only such words and its choice shows
+          nothing (TncEngine.refresh_one_key_completion). }
+        function lookup_one_key_completions_past_weak_index(
+            const pinyin_prefix: string; const weak_weight: Integer;
+            out results: TncOneKeyCompletionList): Boolean; virtual;
+        { The rerank's extras beside that pool, without the same words. }
+        function lookup_one_key_completion_extras_past_weak_index(
+            const pinyin_prefix: string; const weak_weight: Integer;
+            out results: TncOneKeyCompletionList): Boolean; virtual;
         function lookup_long_one_key_completions(const anchor_path: string;
             out results: TncLongOneKeyCompletionList): Boolean; virtual;
         function lookup_long_one_key_completions_by_text(
@@ -305,6 +317,22 @@ end;
 
 function TncDictionaryProvider.lookup_one_key_completion_extras(
     const pinyin_prefix: string;
+    out results: TncOneKeyCompletionList): Boolean;
+begin
+    SetLength(results, 0);
+    Result := False;
+end;
+
+function TncDictionaryProvider.lookup_one_key_completions_past_weak_index(
+    const pinyin_prefix: string; const weak_weight: Integer;
+    out results: TncOneKeyCompletionList): Boolean;
+begin
+    SetLength(results, 0);
+    Result := False;
+end;
+
+function TncDictionaryProvider.lookup_one_key_completion_extras_past_weak_index(
+    const pinyin_prefix: string; const weak_weight: Integer;
     out results: TncOneKeyCompletionList): Boolean;
 begin
     SetLength(results, 0);

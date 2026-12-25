@@ -204,7 +204,14 @@ type
         // leaves a completion of the dictionary's in the Tab area
         // (dictionary_hint_gives_way, 2026-12-23: a real word is not to give
         // way to a pieced one). Ablated, it gives way by the yields.
-        la_tab_pieced_base);
+        la_tab_pieced_base,
+        // Where the offline completion index of a prefix holds only tail
+        // entries and the one-key choice shows nothing, the choice is made
+        // again without them, from the dictionary's range of the prefix
+        // (TncEngine.refresh_one_key_completion, 2026-12-24: a batch's words
+        // at weight 2 had blanked the Tab hints of six prefixes). Ablated,
+        // nothing is shown there, as before.
+        la_onekey_weak_index);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 // How far the short-phrase stage's choice may lead the draft that reads the
@@ -238,7 +245,7 @@ const
         'long_fuzzy_respelling', 'long_typo_correction', 'short_phrase_fuzzy',
         'single_char_fuzzy', 'short_word_fuzzy', 'short_phrase_particle_unit',
         'short_phrase_gate',
-        'tab_pieced_base');
+        'tab_pieced_base', 'onekey_weak_index');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

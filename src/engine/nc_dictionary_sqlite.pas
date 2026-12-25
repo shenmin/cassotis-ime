@@ -188,6 +188,10 @@ type
         // Rerank-only extras of the same lookups, stored and cleared together.
         m_one_key_completion_extra_cache:
             TDictionary<string, TncOneKeyCompletionList>;
+        // Set by lookup_one_key_completions_past_weak_index for its lookup:
+        // the offline index is not read and the base words of this weight or
+        // less that the user never accepted leave the pool (0: neither).
+        m_completion_past_weak_weight: Integer;
         // The compact key and the syllables of stored pinyin strings: the
         // completion lookups test every row of a prefix range, and the next
         // prefix brings most of the rows back.
@@ -386,6 +390,12 @@ type
         function lookup_one_key_completions(const pinyin_prefix: string;
             out results: TncOneKeyCompletionList): Boolean; override;
         function lookup_one_key_completion_extras(const pinyin_prefix: string;
+            out results: TncOneKeyCompletionList): Boolean; override;
+        function lookup_one_key_completions_past_weak_index(
+            const pinyin_prefix: string; const weak_weight: Integer;
+            out results: TncOneKeyCompletionList): Boolean; override;
+        function lookup_one_key_completion_extras_past_weak_index(
+            const pinyin_prefix: string; const weak_weight: Integer;
             out results: TncOneKeyCompletionList): Boolean; override;
         function lookup_long_one_key_completions(const anchor_path: string;
             out results: TncLongOneKeyCompletionList): Boolean; override;
@@ -5440,6 +5450,32 @@ var
             end;
         end;
     end;
+    // lookup_one_key_completions_past_weak_index: the base words of the weak
+    // weight or less that the user never accepted leave the pool and the
+    // rerank's extras alike, so that the rerank cannot bring them back.
+    procedure drop_weak_base_items(var items: TncOneKeyCompletionList);
+    var
+        read_idx: Integer;
+        kept: Integer;
+    begin
+        if m_completion_past_weak_weight <= 0 then
+        begin
+            Exit;
+        end;
+        kept := 0;
+        for read_idx := 0 to High(items) do
+        begin
+            if (items[read_idx].source = okcs_base_exact) and
+                (items[read_idx].weight <= m_completion_past_weak_weight) and
+                (items[read_idx].feedback_count <= 0) then
+            begin
+                Continue;
+            end;
+            items[kept] := items[read_idx];
+            Inc(kept);
+        end;
+        SetLength(items, kept);
+    end;
 begin
     SetLength(results, 0);
     SetLength(extras, 0);
@@ -5470,6 +5506,10 @@ begin
         explicit_prefix := explicit_prefix + prefix_syllables[prefix_idx];
     end;
     cache_key := canonical_prefix;
+    if m_completion_past_weak_weight > 0 then
+    begin
+        cache_key := cache_key + #1;
+    end;
 
     if not ensure_open or (not m_base_ready) or
         (m_base_connection = nil) then
@@ -5507,7 +5547,8 @@ begin
         // New dictionaries provide a bounded offline Top-K exact lookup.
         // Empty legacy tables fall back to the range scans below so upgrades
         // remain usable while their replacement dictionary is installed.
-        if not query_precomputed_base then
+        if (m_completion_past_weak_weight > 0) or
+            (not query_precomputed_base) then
         begin
             load_exact_prefix_texts;
             exact_prefix_texts_loaded := True;
@@ -5530,10 +5571,46 @@ begin
         append_ranked_items(transition_items);
         collect_extras;
         load_feedback_counts;
+        drop_weak_base_items(results);
+        drop_weak_base_items(extras);
         cache_results;
         Result := Length(results) > 0;
     finally
         exact_prefix_texts.Free;
+    end;
+end;
+
+function TncSqliteDictionary.lookup_one_key_completions_past_weak_index(
+    const pinyin_prefix: string; const weak_weight: Integer;
+    out results: TncOneKeyCompletionList): Boolean;
+begin
+    SetLength(results, 0);
+    if weak_weight <= 0 then
+    begin
+        Exit(False);
+    end;
+    m_completion_past_weak_weight := weak_weight;
+    try
+        Result := lookup_one_key_completions(pinyin_prefix, results);
+    finally
+        m_completion_past_weak_weight := 0;
+    end;
+end;
+
+function TncSqliteDictionary.lookup_one_key_completion_extras_past_weak_index(
+    const pinyin_prefix: string; const weak_weight: Integer;
+    out results: TncOneKeyCompletionList): Boolean;
+begin
+    SetLength(results, 0);
+    if weak_weight <= 0 then
+    begin
+        Exit(False);
+    end;
+    m_completion_past_weak_weight := weak_weight;
+    try
+        Result := lookup_one_key_completion_extras(pinyin_prefix, results);
+    finally
+        m_completion_past_weak_weight := 0;
     end;
 end;
 
@@ -5550,6 +5627,12 @@ begin
     if (cache_key = '') or (m_one_key_completion_extra_cache = nil) then
     begin
         Exit;
+    end;
+    // The past-weak lookup caches its pool and extras under a key of its own
+    // (lookup_one_key_completions).
+    if m_completion_past_weak_weight > 0 then
+    begin
+        cache_key := cache_key + #1;
     end;
     if not m_one_key_completion_extra_cache.TryGetValue(cache_key, results) then
     begin

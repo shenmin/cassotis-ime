@@ -766,6 +766,12 @@ type
         m_debug_capture_long_one_key_completion_pool: Boolean;
         m_one_key_completion_query_prefix: string;
         m_one_key_completion_score: Integer;
+        // refresh_one_key_completion: the second pass, past an offline index
+        // that holds only tail entries, whether the first found one, and the
+        // hint the last second pass showed (no text: none).
+        m_one_key_past_weak_pass: Boolean;
+        m_one_key_weak_index_only: Boolean;
+        m_one_key_past_weak_hint: TncOneKeyCompletion;
         m_exact_tail_completion_checked: Boolean;
         m_long_neural_completion_request: TncLongNeuralCompletionRequest;
         m_one_key_rerank_request: TncOneKeyRerankRequest;
@@ -1477,6 +1483,7 @@ type
             out completion: TncOneKeyCompletion;
             out completion_score: Integer): Boolean;
         procedure refresh_one_key_completion;
+        procedure refresh_one_key_completion_pass;
         procedure reload_custom_phrases;
         function match_custom_phrase(out phrase: TncCustomPhrase): Boolean;
         function custom_candidate_text: string;
@@ -8881,7 +8888,7 @@ begin
         (completion.feedback_count <= 0);
 end;
 
-procedure TncEngine.refresh_one_key_completion;
+procedure TncEngine.refresh_one_key_completion_pass;
 const
     c_completion_pool_limit = 32;
     c_completion_context_length = 12;
@@ -9117,6 +9124,26 @@ var
         end;
     end;
 
+    // Whether the pool holds a dictionary word and every one is a tail entry.
+    function holds_only_tail_entries: Boolean;
+    var
+        tail_idx: Integer;
+    begin
+        Result := False;
+        for tail_idx := 0 to High(completions) do
+        begin
+            if completions[tail_idx].source <> okcs_base_exact then
+            begin
+                Continue;
+            end;
+            if not is_one_key_tail_entry(completions[tail_idx]) then
+            begin
+                Exit(False);
+            end;
+            Result := True;
+        end;
+    end;
+
     // A key that lengthens or rewrites the last syllable ("jid" -> "jidu",
     // "xia" -> "xian") changes the anchor a long completion continued, and
     // its spelling was the typed keys plus the suffix. The user has rejected
@@ -9192,7 +9219,7 @@ begin
     begin
         clear_one_key_completion_feedback_target;
     end;
-    if (previous_completion.source in
+    if (not m_one_key_past_weak_pass) and (previous_completion.source in
         [okcs_long_transition, okcs_long_neural]) and
         (previous_query_prefix <> '') and
         compact_query.StartsWith(previous_query_prefix, True) and
@@ -9206,7 +9233,8 @@ begin
             previous_completion.anchor_path,
             previous_completion.suffix_text);
     end;
-    if (previous_completion.source = okcs_document_copy) and
+    if (not m_one_key_past_weak_pass) and
+        (previous_completion.source = okcs_document_copy) and
         (m_document_context_model <> nil) and
         (previous_query_prefix <> '') and
         compact_query.StartsWith(previous_query_prefix, True) and
@@ -9223,7 +9251,8 @@ begin
     // unambiguous local rejection of that prefix-to-completion relation. It is
     // learned separately from ordinary user words and recorded only once,
     // because the rejected completion is no longer current on the next key.
-    if (previous_completion.source in [okcs_base_exact, okcs_transition]) and
+    if (not m_one_key_past_weak_pass) and
+        (previous_completion.source in [okcs_base_exact, okcs_transition]) and
         (previous_query_prefix <> '') and
         compact_query.StartsWith(previous_query_prefix, True) and
         (Length(compact_query) > Length(previous_query_prefix)) and
@@ -9236,9 +9265,21 @@ begin
     end;
 
     SetLength(completions, 0);
-    has_completion_lookup :=
-        m_dictionary.lookup_one_key_completions(query_text, completions) and
-        (Length(completions) > 0);
+    if m_one_key_past_weak_pass then
+    begin
+        has_completion_lookup :=
+            m_dictionary.lookup_one_key_completions_past_weak_index(query_text,
+            c_char_lm_completion_tail_weight, completions) and
+            (Length(completions) > 0);
+    end
+    else
+    begin
+        has_completion_lookup :=
+            m_dictionary.lookup_one_key_completions(query_text, completions) and
+            (Length(completions) > 0);
+        m_one_key_weak_index_only := has_completion_lookup and
+            holds_only_tail_entries;
+    end;
 
     // User completions are already reduced to their best relation by the
     // dictionary and remain an absolute priority class.
@@ -10032,6 +10073,56 @@ begin
         prepare_one_key_rerank(completions, nil, context_value, best_idx, Length(syllables),
             query_text);
     apply_long_completion;
+end;
+
+// The completion of the typed prefix, chosen once as always. Where the offline
+// completion index of the prefix holds only tail entries (dictionary words of
+// c_char_lm_completion_tail_weight or less that the user never accepted) and
+// that choice shows nothing, it is chosen again as if the index held no row of
+// the prefix and without those words (the user, 2026-12-24: the normal order
+// first; only where weak words occupy the index and no hint comes of it are
+// they left out and the dictionary asked again). A batch's word at weight 2
+// had given "guanji" a row of the index: the dictionary's range scan, where
+// the hint of guanjian came from, was no longer made, the word itself stays
+// out of the immediate choice, and the transitions left alone abstained, so
+// the Tab area went blank. A hint of the first pass that is the second pass's
+// of the key before, which the first pass keeps by its hysteresis (the prefix
+// asked again, or typed on), is none of its own: the second pass is made
+// again, and so its rerank, too, sees no weak word (asked again, the first
+// pass's rerank had taken them back). Ablation onekey_weak_index.
+procedure TncEngine.refresh_one_key_completion;
+var
+    previous_completion: TncOneKeyCompletion;
+    previous_query_prefix: string;
+    carried: Boolean;
+begin
+    previous_completion := m_one_key_completion;
+    previous_query_prefix := m_one_key_completion_query_prefix;
+    m_one_key_past_weak_pass := False;
+    m_one_key_weak_index_only := False;
+    refresh_one_key_completion_pass;
+    carried := (Trim(m_one_key_past_weak_hint.text) <> '') and
+        SameText(m_one_key_completion.text, m_one_key_past_weak_hint.text) and
+        SameText(m_one_key_completion.full_pinyin, m_one_key_past_weak_hint.full_pinyin);
+    if ((Trim(m_one_key_completion.text) <> '') and not carried) or
+        (not m_one_key_weak_index_only) or
+        nc_long_ablated(la_onekey_weak_index) then
+    begin
+        m_one_key_past_weak_hint := Default(TncOneKeyCompletion);
+        Exit;
+    end;
+    // The second pass sees the key before as the first did and records no
+    // rejection again.
+    m_one_key_completion := previous_completion;
+    m_one_key_completion_query_prefix := previous_query_prefix;
+    m_has_one_key_rerank_request := False;
+    m_one_key_past_weak_pass := True;
+    try
+        refresh_one_key_completion_pass;
+    finally
+        m_one_key_past_weak_pass := False;
+    end;
+    m_one_key_past_weak_hint := m_one_key_completion;
 end;
 
 procedure TncEngine.refresh_exact_tail_completion;
@@ -141532,8 +141623,18 @@ var
     idx, other: Integer;
     duplicate: Boolean;
 begin
-    if (m_dictionary = nil) or (Length(pool) >= limit) or
-        not m_dictionary.lookup_one_key_completion_extras(query_text, extras) then
+    // The second pass past an index of weak words reads the extras without
+    // them as well (refresh_one_key_completion): the rerank must not bring
+    // back what that pass left out.
+    if (m_dictionary = nil) or (Length(pool) >= limit) then
+        Exit;
+    if m_one_key_past_weak_pass then
+    begin
+        if not m_dictionary.lookup_one_key_completion_extras_past_weak_index(query_text,
+            c_char_lm_completion_tail_weight, extras) then
+            Exit;
+    end
+    else if not m_dictionary.lookup_one_key_completion_extras(query_text, extras) then
         Exit;
     for idx := 0 to High(extras) do
     begin
