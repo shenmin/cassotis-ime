@@ -5,8 +5,7 @@ unit nc_short_with_context_gbdt;
   short-word choice after a left context, trained on the 366,169 candidate
   groups with a context of held-out fiction, chat and general sentences (450
   trees, 23 leaves, 28 features; see nc_char_lm_choose_short for the feature
-  order). The view without a context is nc_short_context_gbdt's. Do not edit
-  by hand. }
+  order). Do not edit by hand. }
 
 interface
 

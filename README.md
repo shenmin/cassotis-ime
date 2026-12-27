@@ -158,7 +158,7 @@ Main rebuild entry:
 - **Memory footprint:** About 183 MiB in the external host process.
 
 ### Policies and statistical priors
-- **Decision policies:** Eight lightweight gradient-boosted decision trees (GBDTs) combine language-model scores with lexical signals for long-sentence selection, long-sentence repair gating, out-of-vocabulary phrase gating, context-free short words, contextual short words and fine-grained tie-breaking, one-key completion, and Tab continuation. They are fit on engine execution traces over held-out corpora and refit whenever the base model updates.
+- **Decision policies:** Seven lightweight gradient-boosted tree ensembles combine language-model scores with lexical signals for long-sentence selection, long-sentence repair gating, out-of-vocabulary phrase gating, contextual short words and fine-grained tie-breaking, one-key completion, and Tab continuation. They are fit on engine execution traces over held-out corpora and refit whenever the base model updates. Without a context, exact short words keep the dictionary order subject to user preferences.
 - **Structural rankers:** Three compact rankers guide lattice pruning and initial ordering of the complete-candidate pool during long-sentence search.
 - **Lexicon tables:** Statistical tables imported from `cassotis-lexicon` provide word-transition priors, completion popularity priors, a precomputed short-word promotion table, and word frequencies from both general text and everyday conversation.
 

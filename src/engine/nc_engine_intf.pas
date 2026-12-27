@@ -140947,9 +140947,6 @@ function TncEngine.apply_char_lm_short_top(var candidates: TncCandidateList;
     var source_indices: TArray<Integer>; const context, query: string;
     const page_size: Integer): Boolean;
 const
-    // Word frequency scores are 100 * log10(1 + occurrences): 100 apart is
-    // ten times as often.
-    c_short_word_frequency_floor = 100;
     // A text's character n-gram score where the dictionary has no table: an
     // unknown character's, as the promotion residual scored such a text.
     c_unknown_char_ngram = -30000;
@@ -140964,15 +140961,8 @@ var
     ngram_scores: TArray<Integer>;
 begin
     Result := False;
-    // Without a context the dictionary's weights order the key's words, and
-    // the model chooses only with one (the user, 2026-12-15: "我不希望再遇到，
-    // 权重无法把词排序提前的问题，模型应该只管有前文的预测"; chousha kept 仇杀
-    // 415 first with 瞅啥 at 1000). Until then the context-free tree chose
-    // from each word's score at the start of a text, the general text's
-    // frequency and the weight, and a weight could not always lift a word
-    // there (ablation short_weights_without_context gives it back).
-    if (not m_char_lm_short_enabled) or (m_char_lm = nil) or
-        ((Trim(context) = '') and not nc_long_ablated(la_short_weights_without_context)) or
+    // Without a context the dictionary's weights order the words.
+    if (not m_char_lm_short_enabled) or (m_char_lm = nil) or (Trim(context) = '') or
         (Length(candidates) < 2) or (Length(candidates) <> Length(source_indices)) or
         (candidates[0].source = cs_user) then
         Exit;
@@ -140991,7 +140981,7 @@ begin
             Exit;
         if m_dictionary.get_query_choice_bonus(query, Trim(candidates[0].text)) > 0 then
         begin
-            if (Trim(context) = '') or (learned_context_margin < 0) then
+            if learned_context_margin < 0 then
                 Exit;
             learned_first := True;
         end;
@@ -141062,21 +141052,6 @@ begin
     // context rates the choice learned_context_margin nats above it.
     if learned_first and not context_rates_above(context, choices[best].text,
         choices[0].text, learned_context_margin) then
-        Exit;
-    // Without a context the model's score at the start of a text can favour
-    // a word the general text hardly writes (抽插 above 抽查: 33 against 16,752
-    // occurrences); the page's first word then keeps its place.
-    if (context = '') and (choices[0].word_frequency - choices[best].word_frequency >=
-        c_short_word_frequency_floor) then
-        Exit;
-    // Nor where conversation and the dictionary weight take its side and the
-    // general text does not lean far the other way (这周 over 褶皱 for
-    // zhezhou, 睡吧 over 水坝 for shuiba).
-    if (context = '') and choices[0].has_dict_weight and nc_conversation_keeps_first(
-        choices[0].dict_weight, IfThen(choices[best].has_dict_weight, choices[best].dict_weight, 0),
-        choices[0].word_frequency, choices[best].word_frequency,
-        m_dictionary.get_conversation_frequency_score(choices[0].text),
-        m_dictionary.get_conversation_frequency_score(choices[best].text)) then
         Exit;
     value := candidates[choices[best].position];
     second_source := -1;

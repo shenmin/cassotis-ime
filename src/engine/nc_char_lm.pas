@@ -7,7 +7,7 @@ unit nc_char_lm;
 interface
 
 uses System.SysUtils, System.Math, nc_one_key_completion_gbdt, nc_tab_continuation_gbdt,
-    nc_short_context_gbdt, nc_long_choice_gbdt, nc_word_frequency_evidence,
+    nc_long_choice_gbdt, nc_word_frequency_evidence,
     nc_short_context_detail_gbdt, nc_short_with_context_gbdt;
 
 type
@@ -173,29 +173,12 @@ const
     { Short-word choice with left context: the visible exact entries for the
       input (prefix completions excluded), at most this many in page order. }
     c_char_lm_short_choice_limit = 8;
-    { Until 2026-12-10 (the ablation short_context_always) the choice looked
-      at the context-free scores first, which the host keeps, and when the
-      ranker's best candidate led the next by at least this on those alone,
-      the call with the context was left out (a fifth of the calls); since
-      2026-12-12 a context always makes the call (nc_char_lm_choose_short).
-      The tree that reads the general text's word frequencies leads
-      by more without a context: with it the context overturned a lead of 5
-      to 6 in 25 cases of the judged sets (fiction, general text, chat and the
-      official set), every one to the right word, and a lead of 6 to 7 in 5,
-      3 of them right (out/ctx_transition_20261029, overturn.py). At 5 the
-      tree before it was overturned in 2 of 30,000 held-out fiction cases. }
-    c_char_lm_short_plain_lead = 6.0;
-    { With a context the call is left out where the context-free view puts
-      the page's first word first, leading the next word by at least this
-      (2026-12-17; ablation short_context_skip): the page's first word stays.
-      Replayed on the traces of the firstword batch's dictionaries
-      (tools/short_tree_replay.py, SHORT_RULE=freeskip<L>), first choices with
-      a context against the call for every group: at 8 the official set (the
-      benchmark's and typing's contexts), held-out general text and LCCC the
-      same, 6.4 to 13% of the groups without the call; at 7 -2 / -2 / 0 / 0,
-      at 6 -6 / -9 / -1 / -2 (29% of the groups). The scores without the
-      context come from the host's cache of earlier calls. }
-    c_char_lm_short_skip_lead = 8.0;
+    { Keep the page only if its first word's context-free LM log probability
+      leads every other word by this many nats. Section 33.4: 3,744 groups
+      skipped, 63,380 first choices right as with no skips (6 nats: 63,376).
+      Section 39: no first choice changed on 5,000 fresh cases. A warm
+      cache saves a context call; a cold split call scored both views. }
+    c_char_lm_short_skip_gap = 7.0;
     { Tab continuation: show the most probable candidate when P(correct) is at
       least this. Chosen by real runs on the 7,996-sentence fiction Tab dev set
       (after 5-fold CV over thresholds from 0.008 to 0.03 above the precision
@@ -412,9 +395,8 @@ function nc_char_lm_choose_short_top(const model: IncCharLm; const context: stri
   entries for the input (the first c_char_lm_short_choice_limit, page order)
   by a gradient-boosted ranker over log P(text | context), log P of its first
   one and two characters, log P(text) without context, the dictionary weight,
-  the display score and the page position. Without a left context the choice
-  is made from the context-free scores (nc_short_context_gbdt); with one it is
-  made by the average of a ranker fit on choices with a context alone
+  the display score and the page position. Without a context the page stays
+  in dictionary order. Otherwise use the average of the context ranker
   (nc_short_with_context_gbdt) and the detail ranker
   (nc_short_context_detail_gbdt) over every word. Ties keep the earlier
   candidate. Returns False when nothing was scored. }
@@ -606,35 +588,6 @@ var
     { Diagnostics only: when set, receives each entry the one-key rerank
       scores (text, tier, score and features, tab-separated). }
     nc_char_lm_completion_trace: TProc<string>;
-
-const
-    // nc_conversation_keeps_first: 100 is ten times as often.
-    c_conversation_first_lead = 150;
-    c_conversation_general_deficit = 40;
-    c_conversation_strong_lead = 250;
-    c_conversation_strong_general_deficit = 60;
-    c_conversation_level_lead = 70;
-    c_conversation_level_general_deficit = 10;
-
-{ Without a context the page's first word keeps its place over the short-word
-  choice where three of the signals take its side against the general text:
-  everyday conversation writes it 30 times as often or more (150 in the
-  scores of the conversation frequency table, LCCC), the general text writes
-  the choice at most about 2.5 times as often (40), and the dictionary weighs
-  it half again as much or more. zhezhou: 这周 7,602 times in LCCC and 褶皱
-  229, the general text 2,647 and 5,181, weights 1000 and 546. Where
-  conversation writes it 300 times as often or more (250), the general text
-  may write the choice up to 4 times as often (60): shuiba, 睡吧 23,315 times
-  in LCCC and 水坝 37, the general text 3.1 times as often 水坝, weights 700
-  and 408. Where the general text holds the two about level (the choice at
-  most about 1.26 times as often, 10), conversation writing the first word 5
-  times as often (70) is enough: shibei, 十倍 and 石碑 scored 381 and 385 by
-  the general text, 256 and 177 by conversation, weights 454 and 144. LCCC
-  filtered sensitive words, so a word it lacks (a score of 0) is no
-  evidence. }
-function nc_conversation_keeps_first(const first_weight, choice_weight,
-    first_frequency, choice_frequency, first_conversation,
-    choice_conversation: Integer): Boolean;
 
 implementation
 
@@ -1896,36 +1849,28 @@ var
     logp: TArray<Single>;
     plain, plain1, plain2, log_weight, log_display: TArray<Double>;
     prefix: string;
-    plain_lead: Double;
-    // The choice with the context by the average of the context tree and the
-    // detail tree over every word (the call made for every group).
-    use_joint: Boolean;
     skip: Boolean;
     both: IncCharLmPlainAndContext;
     have_plain, have_context: Boolean;
     context_logp: TArray<Single>;
 
-    // The ranker over the group: from the scores after the context in logp
-    // (with_context), or from the context-free scores alone, as for input
-    // without a left context. lead is the best score's margin over the next.
-    function choose(const with_context: Boolean; out lead: Double): Integer;
+    function choose: Integer;
     var
         lp, lp1, lp2: TArray<Double>;
-        original_scores, detail_scores: TArray<Double>;
-        features: array[0..c_short_gbdt_feature_count - 1] of Double;
+        original_scores: TArray<Double>;
+        features: array[0..c_short_with_context_feature_count - 1] of Double;
         detail: array[0..c_short_context_detail_feature_count - 1] of Double;
         own_chars, first_chars: TArray<string>;
         at, against, units, shared, lp_rank, context_units: Integer;
-        lp_max, lp1_max, gain_max, score, best_score, next_score: Double;
-        first_gain_max, two_gain_max, tail_gain_max, joint_score, joint_best: Double;
-        detail_best, incumbent_second: Integer;
+        lp_max, lp1_max, gain_max, score, best_score: Double;
+        first_gain_max, two_gain_max, tail_gain_max: Double;
+        incumbent_second: Integer;
         line: string;
     begin
         SetLength(lp, count);
         SetLength(lp1, count);
         SetLength(lp2, count);
         SetLength(original_scores, count);
-        SetLength(detail_scores, count);
         lp_max := -MaxDouble;
         lp1_max := -MaxDouble;
         gain_max := -MaxDouble;
@@ -1934,18 +1879,9 @@ var
         tail_gain_max := -MaxDouble;
         for at := 0 to count - 1 do
         begin
-            if with_context then
-            begin
-                lp[at] := logp[slots[at][0]];
-                lp1[at] := logp[slots[at][1]];
-                lp2[at] := logp[slots[at][2]];
-            end
-            else
-            begin
-                lp[at] := plain[at];
-                lp1[at] := plain1[at];
-                lp2[at] := plain2[at];
-            end;
+            lp[at] := logp[slots[at][0]];
+            lp1[at] := logp[slots[at][1]];
+            lp2[at] := logp[slots[at][2]];
             lp_max := Max(lp_max, lp[at]);
             lp1_max := Max(lp1_max, lp1[at]);
             gain_max := Max(gain_max, lp[at] - plain[at]);
@@ -1954,13 +1890,10 @@ var
             tail_gain_max := Max(tail_gain_max,
                 (lp[at] - lp1[at]) - (plain[at] - plain1[at]));
         end;
-        context_units := 0;
-        if with_context then
-            context_units := nc_char_lm_code_point_count(context);
+        context_units := nc_char_lm_code_point_count(context);
         first_chars := code_points(candidates[0].text);
         Result := -1;
         best_score := 0.0;
-        next_score := -MaxDouble;
         for at := 0 to count - 1 do
         begin
             own_chars := code_points(candidates[at].text);
@@ -2010,14 +1943,7 @@ var
             features[25] := candidates[at].word_frequency;
             features[26] := candidates[at].word_frequency - candidates[0].word_frequency;
             features[27] := candidates[at].char_ngram - candidates[0].char_ngram;
-            // A view without a context is scored by the tree of both kinds,
-            // one with a context by the tree fit on such choices alone: fit
-            // on both, a tree chose worse after a context.
-            if with_context then
-                score := nc_short_with_context_score(features)
-            else
-                score := nc_short_gbdt_score(features);
-            original_scores[at] := score;
+            score := nc_short_with_context_score(features);
             for against := 0 to High(features) do
                 detail[against] := features[against];
             detail[28] := plain1[at];
@@ -2028,52 +1954,18 @@ var
             detail[33] := detail[30] - first_gain_max;
             detail[34] := detail[31] - two_gain_max;
             detail[35] := detail[32] - tail_gain_max;
-            if with_context then
-                detail_scores[at] := nc_short_context_detail_score(detail);
-            // The trace holds the view the call is decided on with its context.
-            if Assigned(nc_char_lm_short_trace) and (with_context = (context <> '')) then
+            original_scores[at] := 0.5 * (score + nc_short_context_detail_score(detail));
+            if Assigned(nc_char_lm_short_trace) then
             begin
                 line := candidates[at].text;
                 for against := 0 to High(detail) do
                     line := line + #9 + FloatToStr(detail[against], TFormatSettings.Invariant);
                 nc_char_lm_short_trace(line + #9 + FloatToStr(score, TFormatSettings.Invariant));
             end;
-            if (Result < 0) or (score > best_score) then
+            if (Result < 0) or (original_scores[at] > best_score) then
             begin
-                if Result >= 0 then
-                    next_score := best_score;
-                best_score := score;
+                best_score := original_scores[at];
                 Result := at;
-            end
-            else if score > next_score then
-                next_score := score;
-        end;
-        lead := best_score - next_score;
-        if with_context then
-        begin
-            // The average of the context tree and the detail tree decides
-            // (2026-12-12): no switch, whose margin was measured against the
-            // context tree's own choice, so that a word that does not win
-            // moves no other word's standing. Else (ablated) keep
-            // the established choice unless the paired evidence gives the
-            // joint ranker a clear lead. No extra neural inference.
-            detail_best := -1;
-            joint_best := -MaxDouble;
-            for at := 0 to count - 1 do
-            begin
-                joint_score := 0.5 * (original_scores[at] + detail_scores[at]);
-                if (detail_best < 0) or (joint_score > joint_best) then
-                begin
-                    joint_best := joint_score;
-                    detail_best := at;
-                end;
-            end;
-            if use_joint or
-                (joint_best - 0.5 * (original_scores[Result] + detail_scores[Result]) >= 0.25) then
-            begin
-                Result := detail_best;
-                for at := 0 to count - 1 do
-                    original_scores[at] := 0.5 * (original_scores[at] + detail_scores[at]);
             end;
         end;
         second_index := -1;
@@ -2101,7 +1993,7 @@ begin
     best_index := 0;
     second_index := -1;
     count := Min(Length(candidates), c_char_lm_short_choice_limit);
-    if (model = nil) or (count < 2) or (not model.char_lm_ready) then
+    if (context = '') or (model = nil) or (count < 2) or (not model.char_lm_ready) then
         Exit;
     // Each text and its first one and two characters, scored once each.
     SetLength(slots, count);
@@ -2128,14 +2020,12 @@ begin
     finally
         slot_of.Free;
     end;
-    // A trace observes the same decision as typing, including the runner-up.
-    use_joint := (context <> '') and not nc_long_ablated(la_short_context_always);
     // The context-free scores: known already, or computed in the run that
     // scores the texts after the context as well, where the model can (one
     // graph run instead of two, the same scores; 2026-12-17).
     have_plain := False;
     have_context := False;
-    if use_joint and Supports(model, IncCharLmPlainAndContext, both) then
+    if Supports(model, IncCharLmPlainAndContext, both) then
     begin
         if both.cached_plain_scores(texts, logp) and (Length(logp) = Length(texts)) then
             have_plain := True
@@ -2166,39 +2056,22 @@ begin
             log_weight[idx] := Ln(1.0 + Max(0, candidates[idx].dict_weight));
         log_display[idx] := Ln(1.0 + Max(0, candidates[idx].display_score));
     end;
-    if not use_joint then
-        best_index := choose(False, plain_lead);
-    // With a context the call is made for every group, and the average of the
-    // context tree and the detail tree chooses among all of its words
-    // (2026-12-12). Every feature the trees read is a word's own or against
-    // the page's first word, so a word that does not win moves no other
-    // word's standing. Until 2026-12-10 the context-free view decided at a
-    // lead of c_char_lm_short_plain_lead over the next word and saved the
-    // call: a word added below the others that came within that lead sent the
-    // choice to the call, where a third word could win (the insertion test of
-    // tools/short_tree_replay.py, 7 and 5 official groups). From 2026-12-10
-    // the call was made among the words within that lead of the view's best
-    // alone; that kept the context from choosing a word further behind, and
-    // the official short set lost 28 of its first two with a context
-    // (MODEL_CONSOLIDATION_EXECUTION.md section 30.2).
-    if context = '' then
-        Exit(True);
-    if not use_joint and (plain_lead >= c_char_lm_short_plain_lead) then
-        Exit(True);
-    // The page's first word without the call where the context-free view
-    // leads with it by c_char_lm_short_skip_lead. A trace still makes the
-    // call, so that it holds every group, and keeps the same choice.
-    skip := use_joint and not nc_long_ablated(la_short_context_skip) and
-        (choose(False, plain_lead) = 0) and (plain_lead >= c_char_lm_short_skip_lead);
-    best_index := 0;
-    second_index := -1;
+    // Use existing scores, even on a cache miss that already scored both
+    // views. Never skip on the basis of another candidate's lead.
+    skip := not nc_long_ablated(la_short_context_skip);
+    for idx := 1 to count - 1 do
+        if not (plain[0] - plain[idx] >= c_char_lm_short_skip_gap) then
+        begin
+            skip := False;
+            Break;
+        end;
     if skip and not Assigned(nc_char_lm_short_trace) then
         Exit(True);
     if have_context then
         logp := context_logp
     else if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
         Exit;
-    best_index := choose(True, plain_lead);
+    best_index := choose;
     if skip then
     begin
         best_index := 0;
@@ -2367,21 +2240,6 @@ begin
     if runner_up >= 0 then
         second := complete[runner_up].text;
     Result := True;
-end;
-
-function nc_conversation_keeps_first(const first_weight, choice_weight,
-    first_frequency, choice_frequency, first_conversation,
-    choice_conversation: Integer): Boolean;
-var
-    lead, deficit: Integer;
-begin
-    lead := first_conversation - choice_conversation;
-    deficit := choice_frequency - first_frequency;
-    Result := (first_conversation > 0) and (choice_conversation > 0) and
-        (((lead >= c_conversation_first_lead) and (deficit <= c_conversation_general_deficit)) or
-        ((lead >= c_conversation_strong_lead) and (deficit <= c_conversation_strong_general_deficit)) or
-        ((lead >= c_conversation_level_lead) and (deficit <= c_conversation_level_general_deficit))) and
-        (Int64(Max(0, first_weight)) * 2 >= Int64(Max(1, choice_weight)) * 3);
 end;
 
 end.

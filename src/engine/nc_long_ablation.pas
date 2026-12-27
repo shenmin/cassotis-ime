@@ -10,10 +10,6 @@ interface
 type
     TncLongAblation = (
         la_pool_ranker, la_exact_edge_lattice,
-        // Without a context the dictionary's weights order a key's words: the
-        // short-word choice runs only with one (2026-12-15). Ablated, the
-        // context-free tree chooses without a context as it did before.
-        la_short_weights_without_context,
         // Not a ranking stage: a key that completes a long input's pinyin is
         // decoded as a whole input. Ablated, it extends what earlier keys left.
         la_keystroke_whole_decode,
@@ -98,14 +94,6 @@ type
         // chosen. Ablated, the pool keeps the lookup's order and they compete
         // in the immediate choice, as before 2026-12-10.
         la_onekey_tail,
-        // With a context the short-word choice makes the call with the
-        // context for every group and chooses among all of its words by the
-        // average of the context tree and the detail tree
-        // (nc_char_lm_choose_short, 2026-12-12). Ablated, the context-free
-        // view decides at a lead of c_char_lm_short_plain_lead over the next
-        // word and else the context tree decides among all of them, the
-        // detail tree switching at a margin, as before 2026-12-10.
-        la_short_context_always,
         // An entry of three syllables or more that weighs
         // c_short_phrase_tail_entry_weight or less does not end the
         // short-phrase stage on its key; the stage's phrase goes before it
@@ -130,10 +118,8 @@ type
         // (order_single_chars_by_lm; 会 of kuai after 已经6个5 had the score of
         // hui). Ablated, by the score alone, as before 2026-12-14.
         la_single_char_reading_share,
-        // With a context the short-word choice leaves the call out where the
-        // context-free view puts the page's first word first by
-        // c_char_lm_short_skip_lead (nc_char_lm_choose_short, 2026-12-17).
-        // Ablated, the call is made for every group, as from 2026-12-12.
+        // Skip contextual scoring only on a strong raw LM lead of the
+        // page leader. Ablated, score every group.
         la_short_context_skip,
         // Where the one-key completion's immediate choice has no more
         // characters than the typed syllables (it finishes the syllable being
@@ -231,14 +217,13 @@ uses
 const
     c_names: array[TncLongAblation] of string = (
         'pool_ranker', 'exact_edge_lattice',
-        'short_weights_without_context',
         'keystroke_whole_decode', 'second_slot_choice',
         'short_phrase', 'short_phrase_draft', 'repair_gate', 'short_phrase_rare_entry',
         'tab_typed_reading', 'tab_context', 'tab_partial_syllable', 'tab_memory',
         'tab_short_next', 'tab_model_over_dictionary', 'tab_hidden_hint',
         'tab_carry_yield', 'short_phrase_reading', 'long_mid_particle',
         'long_context', 'repair_lm_context', 'onekey_tail',
-        'short_context_always', 'short_phrase_tail_entry',
+        'short_phrase_tail_entry',
         'long_frequency_tiebreak', 'short_phrase_fiction_name', 'single_char_reading_share',
         'short_context_skip', 'onekey_syllable_keep', 'long_refused_second',
         'tab_extend_by_gain', 'tab_own_reading', 'short_phrase_close_entry',
